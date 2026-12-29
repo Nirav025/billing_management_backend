@@ -1,0 +1,110 @@
+
+const categoryService = require("../services/category.service");
+const sendResponse = require("../utils/apiResponse");
+
+// 1. Create Category
+const createCategory = async (req, res, next) => {
+    try {
+        const category = await categoryService.createCategory(req.body);
+
+        return sendResponse(
+            res,
+            201,
+            "Category created successfully",
+            category
+        );
+    } catch (error) {
+        next(error);
+    }
+};
+
+// 2. Get All Categories
+const getAllCategories = async (req, res, next) => {
+    try {
+        const categories = await categoryService.getAllCategories();
+
+        return sendResponse(
+            res,
+            200,
+            "Categories fetched successfully",
+            categories
+        );
+    } catch (error) {
+        next(error);
+    }
+};
+
+// 3. Get Category By ID
+const getCategoryById = async (req, res, next) => {
+    try {
+        const category = await categoryService.getCategoryById(
+            req.params.id
+        );
+
+        if (!category) {
+            return sendResponse(res, 404, "Category not found");
+        }
+
+        return sendResponse(
+            res,
+            200,
+            "Category fetched successfully",
+            category
+        );
+    } catch (error) {
+        next(error);
+    }
+};
+
+// 4. Update Category
+const updateCategory = async (req, res, next) => {
+    try {
+        const category = await categoryService.updateCategory(
+            req.params.id,
+            req.body
+        );
+
+        if (!category) {
+            return sendResponse(res, 404, "Category not found");
+        }
+
+        return sendResponse(
+            res,
+            200,
+            "Category updated successfully",
+            category
+        );
+    } catch (error) {
+        next(error);
+    }
+};
+
+// 5. Delete Category (Soft Delete)
+const deleteCategory = async (req, res, next) => {
+    try {
+        const category = await categoryService.deleteCategory(
+            req.params.id
+        );
+
+        if (!category) {
+            return sendResponse(res, 404, "Category not found");
+        }
+
+        return sendResponse(
+            res,
+            200,
+            "Category deactivated successfully",
+            category
+        );
+    } catch (error) {
+        next(error);
+    }
+};
+
+module.exports = {
+    createCategory,
+    getAllCategories,
+    getCategoryById,
+    updateCategory,
+    deleteCategory
+};
