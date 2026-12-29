@@ -10,14 +10,22 @@ const errorMiddleware = require("./middlewares/error.middleware");
 const port = process.env.PORT || 5000;
 
 // 2. CORS Middleware (keep this above all routes)
+
+
+const allowedOrigins = [
+  "http://localhost:5173",
+  "https://billing-management-frontend.vercel.app",
+];
+
 app.use(
   cors({
-    origin: "http://localhost:5173", // without slase "/"
+    origin: allowedOrigins,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
-    credentials: true, // in case of future for cookies
+    credentials: true,
   })
 );
+
 
 // Middleware
 app.use(express.json());
