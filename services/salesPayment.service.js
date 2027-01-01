@@ -3,7 +3,7 @@ const AppError = require("../utils/appError");
 const { round2, derivePaymentStatus } = require("../utils/billHelpers");
 
 // 1. Add Payment to a Sales Bill
-const addSalesPayment = async (salesBillId, paymentData) => {
+const addSalesPayment = async (salesBillId, paymentData, userId) => {
     const {
         payment_date,
         amount,
@@ -17,8 +17,8 @@ const addSalesPayment = async (salesBillId, paymentData) => {
         await client.query("BEGIN");
 
         const billRes = await client.query(
-            `SELECT * FROM sales_bills WHERE sales_bill_id = $1 FOR UPDATE;`,
-            [salesBillId]
+            `SELECT * FROM sales_bills WHERE sales_bill_id = $1 AND user_id = $2 FOR UPDATE;`,
+            [salesBillId, userId]
         );
         const bill = billRes.rows[0];
 
@@ -78,8 +78,8 @@ const addSalesPayment = async (salesBillId, paymentData) => {
                  balance_due = $2,
                  status = $3,
                  updated_at = CURRENT_TIMESTAMP
-             WHERE sales_bill_id = $4;`,
-            [newAmountPaid, newBalanceDue, newStatus, salesBillId]
+             WHERE sales_bill_id = $4 AND user_id = $5;`,
+            [newAmountPaid, newBalanceDue, newStatus, salesBillId, userId]
         );
 
         await client.query("COMMIT");
@@ -101,12 +101,12 @@ const addSalesPayment = async (salesBillId, paymentData) => {
 };
 
 // 2. Get All Payments for a Sales Bill
-const getSalesPaymentsByBillId = async (salesBillId) => {
+const getSalesPaymentsByBillId = async (salesBillId, userId) => {
     const billRes = await pool.query(
         `SELECT sales_bill_id, invoice_number, grand_total, amount_paid, balance_due, status
          FROM sales_bills
-         WHERE sales_bill_id = $1;`,
-        [salesBillId]
+         WHERE sales_bill_id = $1 AND user_id = $2;`,
+        [salesBillId, userId]
     );
 
     const bill = billRes.rows[0];
@@ -129,15 +129,15 @@ const getSalesPaymentsByBillId = async (salesBillId) => {
 };
 
 // 3. Get Single Sales Payment Details
-const getSalesPaymentById = async (salesBillId, paymentId) => {
+const getSalesPaymentById = async (salesBillId, paymentId, userId) => {
     const query = `
         SELECT sp.*, sb.invoice_number, sb.grand_total, sb.amount_paid, sb.balance_due, sb.status AS bill_status
         FROM sales_payments sp
         INNER JOIN sales_bills sb ON sp.sales_bill_id = sb.sales_bill_id
-        WHERE sp.sales_bill_id = $1 AND sp.sales_payment_id = $2;
+        WHERE sp.sales_bill_id = $1 AND sp.sales_payment_id = $2 AND sb.user_id = $3;
     `;
 
-    const result = await pool.query(query, [salesBillId, paymentId]);
+    const result = await pool.query(query, [salesBillId, paymentId, userId]);
     return result.rows[0] || null;
 };
 

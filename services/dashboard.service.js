@@ -61,7 +61,7 @@ const resolveDateRange = ({ filter, startDate, endDate }) => {
 };
 
 // 1. Dashboard Summary
-const getSummary = async (query) => {
+const getSummary = async (query, userId) => {
     const { startDate, endDate, appliedFilter } = resolveDateRange(query);
 
     const sql = `
@@ -69,30 +69,34 @@ const getSummary = async (query) => {
             (
                 SELECT COALESCE(SUM(grand_total), 0)
                 FROM sales_bills
-                WHERE status <> 'Cancelled'
+                WHERE user_id = $3
+                  AND status <> 'Cancelled'
                   AND bill_date BETWEEN $1::date AND $2::date
             ) AS total_sales,
             (
                 SELECT COALESCE(SUM(grand_total), 0)
                 FROM purchase_bills
-                WHERE status <> 'Cancelled'
+                WHERE user_id = $3
+                  AND status <> 'Cancelled'
                   AND bill_date BETWEEN $1::date AND $2::date
             ) AS total_purchase,
             (
                 SELECT COALESCE(SUM(balance_due), 0)
                 FROM sales_bills
-                WHERE status <> 'Cancelled'
+                WHERE user_id = $3
+                  AND status <> 'Cancelled'
                   AND balance_due > 0
             ) AS total_receivable,
             (
                 SELECT COALESCE(SUM(balance_due), 0)
                 FROM purchase_bills
-                WHERE status <> 'Cancelled'
+                WHERE user_id = $3
+                  AND status <> 'Cancelled'
                   AND balance_due > 0
             ) AS total_payable;
     `;
 
-    const result = await pool.query(sql, [startDate, endDate]);
+    const result = await pool.query(sql, [startDate, endDate, userId]);
     const row = result.rows[0];
 
     return {
@@ -109,7 +113,7 @@ const getSummary = async (query) => {
 };
 
 // 2. Sales and Purchase Chart
-const getSalesPurchaseChart = async (query) => {
+const getSalesPurchaseChart = async (query, userId) => {
     const { startDate, endDate } = resolveDateRange(query);
     const grouping = query.grouping || "day";
     const intervalUnit = grouping === "month" ? "1 month" : "1 day";
@@ -130,7 +134,8 @@ const getSalesPurchaseChart = async (query) => {
                 DATE_TRUNC($3, bill_date)::date AS period_start,
                 COALESCE(SUM(grand_total), 0) AS total_sales
             FROM sales_bills
-            WHERE status <> 'Cancelled'
+            WHERE user_id = $6
+              AND status <> 'Cancelled'
               AND bill_date BETWEEN $1::date AND $2::date
             GROUP BY 1
         ),
@@ -139,7 +144,8 @@ const getSalesPurchaseChart = async (query) => {
                 DATE_TRUNC($3, bill_date)::date AS period_start,
                 COALESCE(SUM(grand_total), 0) AS total_purchase
             FROM purchase_bills
-            WHERE status <> 'Cancelled'
+            WHERE user_id = $6
+              AND status <> 'Cancelled'
               AND bill_date BETWEEN $1::date AND $2::date
             GROUP BY 1
         )
@@ -158,7 +164,8 @@ const getSalesPurchaseChart = async (query) => {
         endDate,
         truncUnit,
         intervalUnit,
-        dateFormat
+        dateFormat,
+        userId
     ]);
 
     return result.rows.map((row) => ({
@@ -169,7 +176,7 @@ const getSalesPurchaseChart = async (query) => {
 };
 
 // 3. Top Selling Items
-const getTopSellingItems = async (query) => {
+const getTopSellingItems = async (query, userId) => {
     const { startDate, endDate } = resolveDateRange(query);
     const limit = query.limit || 5;
 
@@ -181,14 +188,15 @@ const getTopSellingItems = async (query) => {
             COALESCE(SUM(sbi.line_total), 0) AS total_sales_amount
         FROM sales_bill_items sbi
         INNER JOIN sales_bills sb ON sbi.sales_bill_id = sb.sales_bill_id
-        WHERE sb.status <> 'Cancelled'
+        WHERE sb.user_id = $4
+          AND sb.status <> 'Cancelled'
           AND sb.bill_date BETWEEN $1::date AND $2::date
         GROUP BY sbi.item_id
         ORDER BY total_quantity_sold DESC, total_sales_amount DESC
         LIMIT $3;
     `;
 
-    const result = await pool.query(sql, [startDate, endDate, limit]);
+    const result = await pool.query(sql, [startDate, endDate, limit, userId]);
 
     return result.rows.map((row) => ({
         item_id: row.item_id,
@@ -199,9 +207,9 @@ const getTopSellingItems = async (query) => {
 };
 
 // 4. Customer Receivables
-const getCustomerReceivables = async (query) => {
-    const conditions = ["sb.status <> 'Cancelled'", "sb.balance_due > 0"];
-    const params = [];
+const getCustomerReceivables = async (query, userId) => {
+    const conditions = ["sb.user_id = $1", "sb.status <> 'Cancelled'", "sb.balance_due > 0"];
+    const params = [userId];
 
     if (query.customer_id) {
         params.push(query.customer_id);
@@ -231,7 +239,7 @@ const getCustomerReceivables = async (query) => {
             sb.due_date,
             (sb.due_date IS NOT NULL AND sb.due_date < CURRENT_DATE AND sb.balance_due > 0) AS is_overdue
         FROM sales_bills sb
-        INNER JOIN customers c ON sb.customer_id = c.customer_id
+        INNER JOIN customers c ON sb.customer_id = c.customer_id AND c.user_id = $1
         WHERE ${conditions.join(" AND ")}
         ORDER BY is_overdue DESC, sb.due_date ASC NULLS LAST, sb.balance_due DESC
         ${limitClause};
@@ -254,9 +262,9 @@ const getCustomerReceivables = async (query) => {
 };
 
 // 5. Vendor Payables
-const getVendorPayables = async (query) => {
-    const conditions = ["pb.status <> 'Cancelled'", "pb.balance_due > 0"];
-    const params = [];
+const getVendorPayables = async (query, userId) => {
+    const conditions = ["pb.user_id = $1", "pb.status <> 'Cancelled'", "pb.balance_due > 0"];
+    const params = [userId];
 
     if (query.vendor_id) {
         params.push(query.vendor_id);
@@ -287,7 +295,7 @@ const getVendorPayables = async (query) => {
             pb.due_date,
             (pb.due_date IS NOT NULL AND pb.due_date < CURRENT_DATE AND pb.balance_due > 0) AS is_overdue
         FROM purchase_bills pb
-        INNER JOIN vendors v ON pb.vendor_id = v.vendor_id
+        INNER JOIN vendors v ON pb.vendor_id = v.vendor_id AND v.user_id = $1
         WHERE ${conditions.join(" AND ")}
         ORDER BY is_overdue DESC, pb.due_date ASC NULLS LAST, pb.balance_due DESC
         ${limitClause};

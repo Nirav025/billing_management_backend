@@ -6,7 +6,8 @@ const addPurchasePayment = async (req, res, next) => {
     try {
         const payment = await purchasePaymentService.addPurchasePayment(
             req.validatedParams.billId,
-            req.body
+            req.body,
+            req.user.user_id
         );
 
         return sendResponse(res, 201, "Vendor payment added successfully", payment);
@@ -19,7 +20,8 @@ const addPurchasePayment = async (req, res, next) => {
 const getPurchasePaymentsByBillId = async (req, res, next) => {
     try {
         const data = await purchasePaymentService.getPurchasePaymentsByBillId(
-            req.validatedParams.billId
+            req.validatedParams.billId,
+            req.user.user_id
         );
 
         if (!data) {
@@ -36,7 +38,11 @@ const getPurchasePaymentsByBillId = async (req, res, next) => {
 const getPurchasePaymentById = async (req, res, next) => {
     try {
         const { billId, paymentId } = req.validatedParams;
-        const payment = await purchasePaymentService.getPurchasePaymentById(billId, paymentId);
+        const payment = await purchasePaymentService.getPurchasePaymentById(
+            billId,
+            paymentId,
+            req.user.user_id
+        );
 
         if (!payment) {
             return sendResponse(res, 404, "Purchase payment not found");

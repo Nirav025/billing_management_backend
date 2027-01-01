@@ -1,7 +1,8 @@
 CREATE TABLE IF NOT EXISTS purchase_bills (
     purchase_bill_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
     vendor_id UUID NOT NULL REFERENCES vendors(vendor_id),
-    purchase_reference_number VARCHAR(50) NOT NULL UNIQUE,
+    purchase_reference_number VARCHAR(50) NOT NULL,
     vendor_invoice_number VARCHAR(100),
     bill_date DATE NOT NULL,
     due_date DATE,
@@ -19,6 +20,12 @@ CREATE TABLE IF NOT EXISTS purchase_bills (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE INDEX IF NOT EXISTS idx_purchase_bills_user_id ON purchase_bills(user_id);
 CREATE INDEX IF NOT EXISTS idx_purchase_bills_vendor_id ON purchase_bills(vendor_id);
 CREATE INDEX IF NOT EXISTS idx_purchase_bills_bill_date ON purchase_bills(bill_date);
 CREATE INDEX IF NOT EXISTS idx_purchase_bills_status ON purchase_bills(status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_bills_user_ref_unique
+    ON purchase_bills (
+        user_id,
+        UPPER(TRIM(purchase_reference_number))
+    );

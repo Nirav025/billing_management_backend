@@ -25,20 +25,21 @@ const SORT_COLUMNS = {
 };
 
 // 1. Get Next Suggested Purchase Reference Number
-const getNextReferenceNumber = async () => {
+const getNextReferenceNumber = async (userId) => {
     const nextNumber = await getNextSequenceNumber(
         pool,
         "purchase_bills",
         "purchase_reference_number",
         "PUR",
-        false
+        false,
+        userId
     );
 
     return { next_reference_number: nextNumber };
 };
 
 // 2. Create Purchase Bill
-const createPurchaseBill = async (billData) => {
+const createPurchaseBill = async (billData, userId) => {
     const {
         vendor_id,
         purchase_reference_number,
@@ -54,23 +55,39 @@ const createPurchaseBill = async (billData) => {
     try {
         await client.query("BEGIN");
 
-        await fetchActiveParty(client, "vendors", "vendor_id", vendor_id, "Vendor");
+        await fetchActiveParty(client, "vendors", "vendor_id", vendor_id, "Vendor", userId);
 
-        const itemMap = await fetchItemMap(client, items);
-        const computed = calculateBillTotals(items, itemMap, discount, "purchase_price");
+        const itemMap = await fetchItemMap(client, items, userId);
+        const computed = calculateBillTotals(items, itemMap, discount, "price");
 
         const resolvedRefNumber = purchase_reference_number
-            ? purchase_reference_number
+            ? purchase_reference_number.trim().toUpperCase()
             : await getNextSequenceNumber(
                 client,
                 "purchase_bills",
                 "purchase_reference_number",
                 "PUR",
-                true
+                true,
+                userId
             );
+
+        // Enforce per-business purchase reference uniqueness
+        const dupRefRes = await client.query(
+            `SELECT purchase_bill_id
+             FROM purchase_bills
+             WHERE user_id = $1
+               AND UPPER(TRIM(purchase_reference_number)) = UPPER(TRIM($2))
+             LIMIT 1;`,
+            [userId, resolvedRefNumber]
+        );
+
+        if (dupRefRes.rows.length > 0) {
+            throw new AppError(409, "Purchase reference number already exists");
+        }
 
         const billQuery = `
             INSERT INTO purchase_bills (
+                user_id,
                 vendor_id,
                 purchase_reference_number,
                 vendor_invoice_number,
@@ -84,11 +101,12 @@ const createPurchaseBill = async (billData) => {
                 balance_due,
                 status
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $9, 'Unpaid')
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $10, 'Unpaid')
             RETURNING *;
         `;
 
         const billResult = await client.query(billQuery, [
+            userId,
             vendor_id,
             resolvedRefNumber,
             vendor_invoice_number ?? null,
@@ -124,7 +142,7 @@ const createPurchaseBill = async (billData) => {
 };
 
 // 3. Get All Purchase Bills
-const getAllPurchaseBills = async (filters) => {
+const getAllPurchaseBills = async (filters, userId) => {
     const {
         page,
         limit,
@@ -138,8 +156,8 @@ const getAllPurchaseBills = async (filters) => {
     } = filters;
 
     const offset = (page - 1) * limit;
-    const conditions = [];
-    const params = [];
+    const conditions = ["pb.user_id = $1"];
+    const params = [userId];
 
     if (search) {
         params.push(`%${search}%`);
@@ -169,14 +187,14 @@ const getAllPurchaseBills = async (filters) => {
         conditions.push(`pb.bill_date <= $${params.length}`);
     }
 
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const whereClause = `WHERE ${conditions.join(" AND ")}`;
     const orderColumn = SORT_COLUMNS[sortBy] || "pb.created_at";
     const orderDir = sortOrder === "ASC" ? "ASC" : "DESC";
 
     const countQuery = `
         SELECT COUNT(*)::int AS total
         FROM purchase_bills pb
-        LEFT JOIN vendors v ON pb.vendor_id = v.vendor_id
+        LEFT JOIN vendors v ON pb.vendor_id = v.vendor_id AND v.user_id = $1
         ${whereClause};
     `;
     const countResult = await pool.query(countQuery, params);
@@ -190,7 +208,7 @@ const getAllPurchaseBills = async (filters) => {
             v.mobile AS vendor_mobile,
             v.state AS vendor_state
         FROM purchase_bills pb
-        LEFT JOIN vendors v ON pb.vendor_id = v.vendor_id
+        LEFT JOIN vendors v ON pb.vendor_id = v.vendor_id AND v.user_id = $1
         ${whereClause}
         ORDER BY ${orderColumn} ${orderDir}, pb.purchase_bill_id DESC
         LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length};
@@ -205,7 +223,7 @@ const getAllPurchaseBills = async (filters) => {
 };
 
 // 4. Get Purchase Bill Details
-const getPurchaseBillById = async (purchaseBillId) => {
+const getPurchaseBillById = async (purchaseBillId, userId) => {
     const billQuery = `
         SELECT
             pb.*,
@@ -216,11 +234,11 @@ const getPurchaseBillById = async (purchaseBillId) => {
             v.gst_number AS vendor_gst_number,
             v.state AS vendor_state
         FROM purchase_bills pb
-        LEFT JOIN vendors v ON pb.vendor_id = v.vendor_id
-        WHERE pb.purchase_bill_id = $1;
+        LEFT JOIN vendors v ON pb.vendor_id = v.vendor_id AND v.user_id = $2
+        WHERE pb.purchase_bill_id = $1 AND pb.user_id = $2;
     `;
 
-    const billResult = await pool.query(billQuery, [purchaseBillId]);
+    const billResult = await pool.query(billQuery, [purchaseBillId, userId]);
     const bill = billResult.rows[0];
 
     if (!bill) {
@@ -245,7 +263,7 @@ const getPurchaseBillById = async (purchaseBillId) => {
 };
 
 // 5. Update Purchase Bill
-const updatePurchaseBill = async (purchaseBillId, billData) => {
+const updatePurchaseBill = async (purchaseBillId, billData, userId) => {
     const {
         vendor_id,
         vendor_invoice_number,
@@ -261,8 +279,8 @@ const updatePurchaseBill = async (purchaseBillId, billData) => {
         await client.query("BEGIN");
 
         const existingResult = await client.query(
-            `SELECT * FROM purchase_bills WHERE purchase_bill_id = $1 FOR UPDATE;`,
-            [purchaseBillId]
+            `SELECT * FROM purchase_bills WHERE purchase_bill_id = $1 AND user_id = $2 FOR UPDATE;`,
+            [purchaseBillId, userId]
         );
         const existingBill = existingResult.rows[0];
 
@@ -281,7 +299,7 @@ const updatePurchaseBill = async (purchaseBillId, billData) => {
 
         const effectiveVendorId = vendor_id ?? existingBill.vendor_id;
         if (vendor_id !== undefined) {
-            await fetchActiveParty(client, "vendors", "vendor_id", effectiveVendorId, "Vendor");
+            await fetchActiveParty(client, "vendors", "vendor_id", effectiveVendorId, "Vendor", userId);
         }
 
         const effectiveVendorInvoiceNumber =
@@ -307,8 +325,8 @@ const updatePurchaseBill = async (purchaseBillId, billData) => {
         let finalItems;
 
         if (items !== undefined) {
-            const itemMap = await fetchItemMap(client, items);
-            const computed = calculateBillTotals(items, itemMap, effectiveDiscount, "purchase_price");
+            const itemMap = await fetchItemMap(client, items, userId);
+            const computed = calculateBillTotals(items, itemMap, effectiveDiscount, "price");
 
             await client.query(
                 `DELETE FROM purchase_bill_items WHERE purchase_bill_id = $1;`,
@@ -365,7 +383,7 @@ const updatePurchaseBill = async (purchaseBillId, billData) => {
                 balance_due = $9,
                 status = $10,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE purchase_bill_id = $11
+            WHERE purchase_bill_id = $11 AND user_id = $12
             RETURNING *;
         `;
 
@@ -380,7 +398,8 @@ const updatePurchaseBill = async (purchaseBillId, billData) => {
             grandTotal,
             balanceDue,
             status,
-            purchaseBillId
+            purchaseBillId,
+            userId
         ]);
 
         await client.query("COMMIT");
@@ -398,15 +417,15 @@ const updatePurchaseBill = async (purchaseBillId, billData) => {
 };
 
 // 6. Cancel Purchase Bill
-const cancelPurchaseBill = async (purchaseBillId, cancellationReason) => {
+const cancelPurchaseBill = async (purchaseBillId, cancellationReason, userId) => {
     const client = await pool.connect();
 
     try {
         await client.query("BEGIN");
 
         const existingRes = await client.query(
-            `SELECT * FROM purchase_bills WHERE purchase_bill_id = $1 FOR UPDATE;`,
-            [purchaseBillId]
+            `SELECT * FROM purchase_bills WHERE purchase_bill_id = $1 AND user_id = $2 FOR UPDATE;`,
+            [purchaseBillId, userId]
         );
         const bill = existingRes.rows[0];
 
@@ -433,11 +452,11 @@ const cancelPurchaseBill = async (purchaseBillId, cancellationReason) => {
                 cancellation_reason = $1,
                 cancelled_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE purchase_bill_id = $2
+            WHERE purchase_bill_id = $2 AND user_id = $3
             RETURNING *;
         `;
 
-        const cancelledRes = await client.query(cancelQuery, [cancellationReason, purchaseBillId]);
+        const cancelledRes = await client.query(cancelQuery, [cancellationReason, purchaseBillId, userId]);
 
         await client.query("COMMIT");
         return cancelledRes.rows[0];

@@ -4,7 +4,7 @@ const sendResponse = require("../utils/apiResponse");
 // 1. Get Next Suggested Invoice Number
 const getNextInvoiceNumber = async (req, res, next) => {
     try {
-        const data = await salesBillService.getNextInvoiceNumber();
+        const data = await salesBillService.getNextInvoiceNumber(req.user.user_id);
         return sendResponse(res, 200, "Next invoice number fetched successfully", data);
     } catch (error) {
         next(error);
@@ -14,7 +14,7 @@ const getNextInvoiceNumber = async (req, res, next) => {
 // 2. Create Sales Bill
 const createSalesBill = async (req, res, next) => {
     try {
-        const bill = await salesBillService.createSalesBill(req.body);
+        const bill = await salesBillService.createSalesBill(req.body, req.user.user_id);
         return sendResponse(res, 201, "Sales bill created successfully", bill);
     } catch (error) {
         next(error);
@@ -24,7 +24,7 @@ const createSalesBill = async (req, res, next) => {
 // 3. Get All Sales Bills
 const getAllSalesBills = async (req, res, next) => {
     try {
-        const data = await salesBillService.getAllSalesBills(req.validatedQuery);
+        const data = await salesBillService.getAllSalesBills(req.validatedQuery, req.user.user_id);
         return sendResponse(res, 200, "Sales bills fetched successfully", data);
     } catch (error) {
         next(error);
@@ -34,7 +34,10 @@ const getAllSalesBills = async (req, res, next) => {
 // 4. Get Sales Bill Details
 const getSalesBillById = async (req, res, next) => {
     try {
-        const bill = await salesBillService.getSalesBillById(req.validatedParams.id);
+        const bill = await salesBillService.getSalesBillById(
+            req.validatedParams.id,
+            req.user.user_id
+        );
 
         if (!bill) {
             return sendResponse(res, 404, "Sales bill not found");
@@ -51,7 +54,8 @@ const updateSalesBill = async (req, res, next) => {
     try {
         const bill = await salesBillService.updateSalesBill(
             req.validatedParams.id,
-            req.body
+            req.body,
+            req.user.user_id
         );
 
         if (!bill) {
@@ -69,7 +73,8 @@ const cancelSalesBill = async (req, res, next) => {
     try {
         const bill = await salesBillService.cancelSalesBill(
             req.validatedParams.id,
-            req.body.cancellation_reason
+            req.body.cancellation_reason,
+            req.user.user_id
         );
 
         if (!bill) {
@@ -85,7 +90,10 @@ const cancelSalesBill = async (req, res, next) => {
 // 7. Get Print-Friendly Sales Bill Data
 const getSalesBillPrintData = async (req, res, next) => {
     try {
-        const printData = await salesBillService.getSalesBillPrintData(req.validatedParams.id);
+        const printData = await salesBillService.getSalesBillPrintData(
+            req.validatedParams.id,
+            req.user.user_id
+        );
 
         if (!printData) {
             return sendResponse(res, 404, "Sales bill not found");

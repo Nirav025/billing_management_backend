@@ -25,7 +25,7 @@ const maskSensitiveListFields = (customer) => ({
 });
 
 // 1. Create Customer
-const createCustomer = async (customerData) => {
+const createCustomer = async (customerData, userId) => {
     const {
         customer_name,
         mobile,
@@ -39,6 +39,7 @@ const createCustomer = async (customerData) => {
 
     const query = `
         INSERT INTO customers (
+            user_id,
             customer_name,
             mobile,
             email,
@@ -48,11 +49,12 @@ const createCustomer = async (customerData) => {
             pan_number,
             state
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING *;
     `;
 
     const result = await pool.query(query, [
+        userId,
         customer_name,
         mobile ?? null,
         email ?? null,
@@ -67,12 +69,12 @@ const createCustomer = async (customerData) => {
 };
 
 // 2. Get All Customers (with pagination, search, filter, sorting)
-const getAllCustomers = async (filters) => {
+const getAllCustomers = async (filters, userId) => {
     const { page, limit, search, sortBy, sortOrder, is_active } = filters;
     const offset = (page - 1) * limit;
 
-    const conditions = [];
-    const params = [];
+    const conditions = ["user_id = $1"];
+    const params = [userId];
 
     if (search) {
         params.push(`%${search}%`);
@@ -87,7 +89,7 @@ const getAllCustomers = async (filters) => {
         conditions.push(`is_active = $${params.length}`);
     }
 
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const whereClause = `WHERE ${conditions.join(" AND ")}`;
     const orderColumn = SORT_COLUMNS[sortBy] || "created_at";
     const orderDir = sortOrder === "ASC" ? "ASC" : "DESC";
 
@@ -113,19 +115,19 @@ const getAllCustomers = async (filters) => {
 };
 
 // 3. Get Customer By ID
-const getCustomerById = async (customerId) => {
+const getCustomerById = async (customerId, userId) => {
     const query = `
         SELECT *
         FROM customers
-        WHERE customer_id = $1;
+        WHERE customer_id = $1 AND user_id = $2;
     `;
 
-    const result = await pool.query(query, [customerId]);
+    const result = await pool.query(query, [customerId, userId]);
     return result.rows[0] || null;
 };
 
 // 4. Update Customer
-const updateCustomer = async (customerId, customerData) => {
+const updateCustomer = async (customerId, customerData, userId) => {
     const {
         customer_name,
         mobile,
@@ -151,7 +153,7 @@ const updateCustomer = async (customerId, customerData) => {
             state = CASE WHEN $14::boolean THEN $15 ELSE state END,
             is_active = COALESCE($16, is_active),
             updated_at = CURRENT_TIMESTAMP
-        WHERE customer_id = $17
+        WHERE customer_id = $17 AND user_id = $18
         RETURNING *;
     `;
 
@@ -172,24 +174,25 @@ const updateCustomer = async (customerId, customerData) => {
         state !== undefined,
         state ?? null,
         is_active ?? null,
-        customerId
+        customerId,
+        userId
     ]);
 
     return result.rows[0] || null;
 };
 
 // 5. Activate / Deactivate Customer
-const updateCustomerStatus = async (customerId, isActive) => {
+const updateCustomerStatus = async (customerId, isActive, userId) => {
     const query = `
         UPDATE customers
         SET
             is_active = $1,
             updated_at = CURRENT_TIMESTAMP
-        WHERE customer_id = $2
+        WHERE customer_id = $2 AND user_id = $3
         RETURNING *;
     `;
 
-    const result = await pool.query(query, [isActive, customerId]);
+    const result = await pool.query(query, [isActive, customerId, userId]);
     return result.rows[0] || null;
 };
 

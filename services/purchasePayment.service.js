@@ -3,7 +3,7 @@ const AppError = require("../utils/appError");
 const { round2, derivePaymentStatus } = require("../utils/billHelpers");
 
 // 1. Add Vendor Payment to a Purchase Bill
-const addPurchasePayment = async (purchaseBillId, paymentData) => {
+const addPurchasePayment = async (purchaseBillId, paymentData, userId) => {
     const {
         payment_date,
         amount,
@@ -17,8 +17,8 @@ const addPurchasePayment = async (purchaseBillId, paymentData) => {
         await client.query("BEGIN");
 
         const billRes = await client.query(
-            `SELECT * FROM purchase_bills WHERE purchase_bill_id = $1 FOR UPDATE;`,
-            [purchaseBillId]
+            `SELECT * FROM purchase_bills WHERE purchase_bill_id = $1 AND user_id = $2 FOR UPDATE;`,
+            [purchaseBillId, userId]
         );
         const bill = billRes.rows[0];
 
@@ -78,8 +78,8 @@ const addPurchasePayment = async (purchaseBillId, paymentData) => {
                  balance_due = $2,
                  status = $3,
                  updated_at = CURRENT_TIMESTAMP
-             WHERE purchase_bill_id = $4;`,
-            [newAmountPaid, newBalanceDue, newStatus, purchaseBillId]
+             WHERE purchase_bill_id = $4 AND user_id = $5;`,
+            [newAmountPaid, newBalanceDue, newStatus, purchaseBillId, userId]
         );
 
         await client.query("COMMIT");
@@ -101,12 +101,12 @@ const addPurchasePayment = async (purchaseBillId, paymentData) => {
 };
 
 // 2. Get All Payments for a Purchase Bill
-const getPurchasePaymentsByBillId = async (purchaseBillId) => {
+const getPurchasePaymentsByBillId = async (purchaseBillId, userId) => {
     const billRes = await pool.query(
         `SELECT purchase_bill_id, purchase_reference_number, grand_total, amount_paid, balance_due, status
          FROM purchase_bills
-         WHERE purchase_bill_id = $1;`,
-        [purchaseBillId]
+         WHERE purchase_bill_id = $1 AND user_id = $2;`,
+        [purchaseBillId, userId]
     );
 
     const bill = billRes.rows[0];
@@ -129,15 +129,15 @@ const getPurchasePaymentsByBillId = async (purchaseBillId) => {
 };
 
 // 3. Get Single Purchase Payment Details
-const getPurchasePaymentById = async (purchaseBillId, paymentId) => {
+const getPurchasePaymentById = async (purchaseBillId, paymentId, userId) => {
     const query = `
         SELECT pp.*, pb.purchase_reference_number, pb.grand_total, pb.amount_paid, pb.balance_due, pb.status AS bill_status
         FROM purchase_payments pp
         INNER JOIN purchase_bills pb ON pp.purchase_bill_id = pb.purchase_bill_id
-        WHERE pp.purchase_bill_id = $1 AND pp.purchase_payment_id = $2;
+        WHERE pp.purchase_bill_id = $1 AND pp.purchase_payment_id = $2 AND pb.user_id = $3;
     `;
 
-    const result = await pool.query(query, [purchaseBillId, paymentId]);
+    const result = await pool.query(query, [purchaseBillId, paymentId, userId]);
     return result.rows[0] || null;
 };
 

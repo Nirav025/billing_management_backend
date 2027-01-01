@@ -1,47 +1,63 @@
 require("dotenv").config();
 
 const express = require("express");
-const cors = require("cors"); // 1. Import cors
+const cors = require("cors");
+const cookieParser = require("cookie-parser");
 const app = express();
 
 const pool = require("./config/db");
+const authMiddleware = require("./middlewares/auth.middleware");
 const errorMiddleware = require("./middlewares/error.middleware");
 
-const port = process.env.PORT || 5000;
+const port = process.env.PORT;
 
-// 2. CORS Middleware (keep this above all routes)
+// Trust reverse proxy (required on Vercel for secure cookies and rate limiting)
+app.set("trust proxy", 1);
 
-
+// CORS Middleware (keep above all routes)
 const allowedOrigins = [
   "http://localhost:5173",
   "https://billing-management-frontend.vercel.app",
-];
+  process.env.FRONTEND_URL
+    ? process.env.FRONTEND_URL.replace(/\/+$/, "")
+    : null,
+].filter(Boolean);
 
 app.use(
   cors({
-    origin: allowedOrigins,
+    origin: (origin, callback) => {
+      // Allow non-browser tools (curl/health checks) and explicitly allowed origins
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("Not allowed by CORS"));
+    },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
     credentials: true,
   })
 );
 
-
 // Middleware
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use(cookieParser());
 
 // Test Route
 app.get("/", (req, res) => {
   res.send("Billing Management System API is running!");
 });
 
-// Existing Module Routes
+// Authentication Routes (public + protected /me)
+const authRoutes = require("./routes/auth.routes");
+app.use("/api/auth", authRoutes);
+
+// Existing Module Routes (all protected by authMiddleware)
 const categoryRoutes = require("./routes/category.routes");
 const unitRoutes = require("./routes/unit.routes");
 const itemRoutes = require("./routes/item.routes");
 
-// New Module Routes
+// New Module Routes (all protected by authMiddleware)
 const customerRoutes = require("./routes/customer.routes");
 const vendorRoutes = require("./routes/vendor.routes");
 const salesBillRoutes = require("./routes/salesBill.routes");
@@ -50,16 +66,16 @@ const purchaseBillRoutes = require("./routes/purchaseBill.routes");
 const purchasePaymentRoutes = require("./routes/purchasePayment.routes");
 const dashboardRoutes = require("./routes/dashboard.routes");
 
-app.use("/api/categories", categoryRoutes);
-app.use("/api/units", unitRoutes);
-app.use("/api/items", itemRoutes);
-app.use("/api/customers", customerRoutes);
-app.use("/api/vendors", vendorRoutes);
-app.use("/api/sales-bills/:billId/payments", salesPaymentRoutes);
-app.use("/api/sales-bills", salesBillRoutes);
-app.use("/api/purchase-bills/:billId/payments", purchasePaymentRoutes);
-app.use("/api/purchase-bills", purchaseBillRoutes);
-app.use("/api/dashboard", dashboardRoutes);
+app.use("/api/categories", authMiddleware, categoryRoutes);
+app.use("/api/units", authMiddleware, unitRoutes);
+app.use("/api/items", authMiddleware, itemRoutes);
+app.use("/api/customers", authMiddleware, customerRoutes);
+app.use("/api/vendors", authMiddleware, vendorRoutes);
+app.use("/api/sales-bills/:billId/payments", authMiddleware, salesPaymentRoutes);
+app.use("/api/sales-bills", authMiddleware, salesBillRoutes);
+app.use("/api/purchase-bills/:billId/payments", authMiddleware, purchasePaymentRoutes);
+app.use("/api/purchase-bills", authMiddleware, purchaseBillRoutes);
+app.use("/api/dashboard", authMiddleware, dashboardRoutes);
 
 // Global Error Middleware (always after routes)
 app.use(errorMiddleware);

@@ -4,7 +4,7 @@ const sendResponse = require("../utils/apiResponse");
 // 1. Get Next Suggested Purchase Reference Number
 const getNextReferenceNumber = async (req, res, next) => {
     try {
-        const data = await purchaseBillService.getNextReferenceNumber();
+        const data = await purchaseBillService.getNextReferenceNumber(req.user.user_id);
         return sendResponse(res, 200, "Next purchase reference number fetched successfully", data);
     } catch (error) {
         next(error);
@@ -14,7 +14,7 @@ const getNextReferenceNumber = async (req, res, next) => {
 // 2. Create Purchase Bill
 const createPurchaseBill = async (req, res, next) => {
     try {
-        const bill = await purchaseBillService.createPurchaseBill(req.body);
+        const bill = await purchaseBillService.createPurchaseBill(req.body, req.user.user_id);
         return sendResponse(res, 201, "Purchase bill created successfully", bill);
     } catch (error) {
         next(error);
@@ -24,7 +24,10 @@ const createPurchaseBill = async (req, res, next) => {
 // 3. Get All Purchase Bills
 const getAllPurchaseBills = async (req, res, next) => {
     try {
-        const data = await purchaseBillService.getAllPurchaseBills(req.validatedQuery);
+        const data = await purchaseBillService.getAllPurchaseBills(
+            req.validatedQuery,
+            req.user.user_id
+        );
         return sendResponse(res, 200, "Purchase bills fetched successfully", data);
     } catch (error) {
         next(error);
@@ -34,7 +37,10 @@ const getAllPurchaseBills = async (req, res, next) => {
 // 4. Get Purchase Bill Details
 const getPurchaseBillById = async (req, res, next) => {
     try {
-        const bill = await purchaseBillService.getPurchaseBillById(req.validatedParams.id);
+        const bill = await purchaseBillService.getPurchaseBillById(
+            req.validatedParams.id,
+            req.user.user_id
+        );
 
         if (!bill) {
             return sendResponse(res, 404, "Purchase bill not found");
@@ -51,7 +57,8 @@ const updatePurchaseBill = async (req, res, next) => {
     try {
         const bill = await purchaseBillService.updatePurchaseBill(
             req.validatedParams.id,
-            req.body
+            req.body,
+            req.user.user_id
         );
 
         if (!bill) {
@@ -69,7 +76,8 @@ const cancelPurchaseBill = async (req, res, next) => {
     try {
         const bill = await purchaseBillService.cancelPurchaseBill(
             req.validatedParams.id,
-            req.body.cancellation_reason
+            req.body.cancellation_reason,
+            req.user.user_id
         );
 
         if (!bill) {

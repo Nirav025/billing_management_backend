@@ -1,10 +1,20 @@
 
 const UNIQUE_CONSTRAINT_MESSAGES = {
     categories_category_name_key: "Category name already exists",
+    idx_categories_user_name_unique: "Category name already exists",
     units_unit_name_key: "Unit name already exists",
+    idx_units_user_name_unique: "Unit name already exists",
     items_sku_key: "Item SKU already exists",
+    idx_items_user_sku_unique: "Item SKU already exists",
+    idx_items_user_category_name_unique: "Item already exists in this category",
     sales_bills_invoice_number_key: "Invoice number already exists",
-    purchase_bills_purchase_reference_number_key: "Purchase reference number already exists"
+    sales_bills_user_invoice_number_key: "Invoice number already exists",
+    idx_sales_bills_user_fy_invoice_unique: "Invoice number already exists for this financial year",
+    purchase_bills_purchase_reference_number_key: "Purchase reference number already exists",
+    purchase_bills_user_purchase_ref_key: "Purchase reference number already exists",
+    idx_purchase_bills_user_ref_unique: "Purchase reference number already exists",
+    users_email_key: "An account with this email already exists",
+    idx_users_email_lower: "An account with this email already exists"
 };
 
 const errorMiddleware = (err, req, res, next) => {

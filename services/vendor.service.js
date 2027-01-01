@@ -12,7 +12,7 @@ const SORT_COLUMNS = {
 };
 
 // 1. Create Vendor
-const createVendor = async (vendorData) => {
+const createVendor = async (vendorData, userId) => {
     const {
         vendor_name,
         mobile,
@@ -24,6 +24,7 @@ const createVendor = async (vendorData) => {
 
     const query = `
         INSERT INTO vendors (
+            user_id,
             vendor_name,
             mobile,
             email,
@@ -31,11 +32,12 @@ const createVendor = async (vendorData) => {
             gst_number,
             state
         )
-        VALUES ($1, $2, $3, $4, $5, $6)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING *;
     `;
 
     const result = await pool.query(query, [
+        userId,
         vendor_name,
         mobile ?? null,
         email ?? null,
@@ -48,12 +50,12 @@ const createVendor = async (vendorData) => {
 };
 
 // 2. Get All Vendors (with pagination, search, filter, sorting)
-const getAllVendors = async (filters) => {
+const getAllVendors = async (filters, userId) => {
     const { page, limit, search, sortBy, sortOrder, is_active } = filters;
     const offset = (page - 1) * limit;
 
-    const conditions = [];
-    const params = [];
+    const conditions = ["user_id = $1"];
+    const params = [userId];
 
     if (search) {
         params.push(`%${search}%`);
@@ -68,7 +70,7 @@ const getAllVendors = async (filters) => {
         conditions.push(`is_active = $${params.length}`);
     }
 
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const whereClause = `WHERE ${conditions.join(" AND ")}`;
     const orderColumn = SORT_COLUMNS[sortBy] || "created_at";
     const orderDir = sortOrder === "ASC" ? "ASC" : "DESC";
 
@@ -94,19 +96,19 @@ const getAllVendors = async (filters) => {
 };
 
 // 3. Get Vendor By ID
-const getVendorById = async (vendorId) => {
+const getVendorById = async (vendorId, userId) => {
     const query = `
         SELECT *
         FROM vendors
-        WHERE vendor_id = $1;
+        WHERE vendor_id = $1 AND user_id = $2;
     `;
 
-    const result = await pool.query(query, [vendorId]);
+    const result = await pool.query(query, [vendorId, userId]);
     return result.rows[0] || null;
 };
 
 // 4. Update Vendor
-const updateVendor = async (vendorId, vendorData) => {
+const updateVendor = async (vendorId, vendorData, userId) => {
     const {
         vendor_name,
         mobile,
@@ -128,7 +130,7 @@ const updateVendor = async (vendorId, vendorData) => {
             state = CASE WHEN $10::boolean THEN $11 ELSE state END,
             is_active = COALESCE($12, is_active),
             updated_at = CURRENT_TIMESTAMP
-        WHERE vendor_id = $13
+        WHERE vendor_id = $13 AND user_id = $14
         RETURNING *;
     `;
 
@@ -145,24 +147,25 @@ const updateVendor = async (vendorId, vendorData) => {
         state !== undefined,
         state ?? null,
         is_active ?? null,
-        vendorId
+        vendorId,
+        userId
     ]);
 
     return result.rows[0] || null;
 };
 
 // 5. Activate / Deactivate Vendor
-const updateVendorStatus = async (vendorId, isActive) => {
+const updateVendorStatus = async (vendorId, isActive, userId) => {
     const query = `
         UPDATE vendors
         SET
             is_active = $1,
             updated_at = CURRENT_TIMESTAMP
-        WHERE vendor_id = $2
+        WHERE vendor_id = $2 AND user_id = $3
         RETURNING *;
     `;
 
-    const result = await pool.query(query, [isActive, vendorId]);
+    const result = await pool.query(query, [isActive, vendorId, userId]);
     return result.rows[0] || null;
 };
 

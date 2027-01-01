@@ -6,7 +6,8 @@ const addSalesPayment = async (req, res, next) => {
     try {
         const payment = await salesPaymentService.addSalesPayment(
             req.validatedParams.billId,
-            req.body
+            req.body,
+            req.user.user_id
         );
 
         return sendResponse(res, 201, "Payment added successfully", payment);
@@ -19,7 +20,8 @@ const addSalesPayment = async (req, res, next) => {
 const getSalesPaymentsByBillId = async (req, res, next) => {
     try {
         const data = await salesPaymentService.getSalesPaymentsByBillId(
-            req.validatedParams.billId
+            req.validatedParams.billId,
+            req.user.user_id
         );
 
         if (!data) {
@@ -36,7 +38,11 @@ const getSalesPaymentsByBillId = async (req, res, next) => {
 const getSalesPaymentById = async (req, res, next) => {
     try {
         const { billId, paymentId } = req.validatedParams;
-        const payment = await salesPaymentService.getSalesPaymentById(billId, paymentId);
+        const payment = await salesPaymentService.getSalesPaymentById(
+            billId,
+            paymentId,
+            req.user.user_id
+        );
 
         if (!payment) {
             return sendResponse(res, 404, "Sales payment not found");

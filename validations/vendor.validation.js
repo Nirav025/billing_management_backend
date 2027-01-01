@@ -3,7 +3,9 @@ const {
     idParamSchema,
     optionalNullableString,
     booleanQueryPreprocess,
-    listQuerySchema
+    listQuerySchema,
+    gstNumberSchema,
+    validateGstinStateConsistency
 } = require("../utils/validationHelpers");
 
 const mobileSchema = z.preprocess(
@@ -44,9 +46,9 @@ const createVendorSchema = z.object({
     mobile: mobileSchema,
     email: emailSchema,
     address: optionalNullableString(2000, "Address"),
-    gst_number: optionalNullableString(15, "GST number"),
+    gst_number: gstNumberSchema,
     state: optionalNullableString(100, "State")
-});
+}).superRefine(validateGstinStateConsistency);
 
 const updateVendorSchema = z.object({
     vendor_name: z
@@ -58,13 +60,13 @@ const updateVendorSchema = z.object({
     mobile: mobileSchema,
     email: emailSchema,
     address: optionalNullableString(2000, "Address"),
-    gst_number: optionalNullableString(15, "GST number"),
+    gst_number: gstNumberSchema,
     state: optionalNullableString(100, "State"),
     is_active: booleanQueryPreprocess.optional()
 }).refine(
     (data) => Object.keys(data).length > 0,
     "Please provide at least one field to update"
-);
+).superRefine(validateGstinStateConsistency);
 
 const updateVendorStatusSchema = z.object({
     is_active: booleanQueryPreprocess

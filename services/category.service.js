@@ -2,18 +2,20 @@
 const pool = require("../config/db");
 
 // 1. Create Category
-const createCategory = async (categoryData) => {
+const createCategory = async (categoryData, userId) => {
     const { category_name, description } = categoryData;
 
-    // Check for duplicate category (case-insensitive)
+    // Check for duplicate category (case-insensitive, scoped to user)
     const duplicateQuery = `
         SELECT category_id
         FROM categories
-        WHERE LOWER(TRIM(category_name)) = LOWER(TRIM($1))
+        WHERE user_id = $1
+        AND LOWER(TRIM(category_name)) = LOWER(TRIM($2))
         LIMIT 1;
     `;
 
     const duplicateResult = await pool.query(duplicateQuery, [
+        userId,
         category_name
     ]);
 
@@ -24,12 +26,13 @@ const createCategory = async (categoryData) => {
     }
 
     const query = `
-        INSERT INTO categories (category_name, description)
-        VALUES ($1, $2)
+        INSERT INTO categories (user_id, category_name, description)
+        VALUES ($1, $2, $3)
         RETURNING *;
     `;
 
     const result = await pool.query(query, [
+        userId,
         category_name,
         description || null
     ]);
@@ -38,46 +41,49 @@ const createCategory = async (categoryData) => {
 };
 
 // 2. Get All Categories
-const getAllCategories = async () => {
+const getAllCategories = async (userId) => {
     const query = `
         SELECT *
         FROM categories
-        ORDER BY category_id DESC;
+        WHERE user_id = $1
+        ORDER BY created_at DESC, category_id DESC;
     `;
 
-    const result = await pool.query(query);
+    const result = await pool.query(query, [userId]);
 
     return result.rows;
 };
 
 // 3. Get Category By ID
-const getCategoryById = async (categoryId) => {
+const getCategoryById = async (categoryId, userId) => {
     const query = `
         SELECT *
         FROM categories
-        WHERE category_id = $1;
+        WHERE category_id = $1 AND user_id = $2;
     `;
 
-    const result = await pool.query(query, [categoryId]);
+    const result = await pool.query(query, [categoryId, userId]);
 
     return result.rows[0] || null;
 };
 
 // 4. Update Category
-const updateCategory = async (categoryId, categoryData) => {
+const updateCategory = async (categoryId, categoryData, userId) => {
     const { category_name, description, is_active } = categoryData;
 
-    // Check for duplicate category (excluding current category)
+    // Check for duplicate category (excluding current category, scoped to user)
     if (category_name !== undefined) {
         const duplicateQuery = `
             SELECT category_id
             FROM categories
-            WHERE LOWER(TRIM(category_name)) = LOWER(TRIM($1))
-            AND category_id != $2
+            WHERE user_id = $1
+            AND LOWER(TRIM(category_name)) = LOWER(TRIM($2))
+            AND category_id != $3
             LIMIT 1;
         `;
 
         const duplicateResult = await pool.query(duplicateQuery, [
+            userId,
             category_name,
             categoryId
         ]);
@@ -99,7 +105,7 @@ const updateCategory = async (categoryId, categoryData) => {
             END,
             is_active = COALESCE($4, is_active),
             updated_at = CURRENT_TIMESTAMP
-        WHERE category_id = $5
+        WHERE category_id = $5 AND user_id = $6
         RETURNING *;
     `;
 
@@ -108,24 +114,25 @@ const updateCategory = async (categoryId, categoryData) => {
         description !== undefined,
         description ?? null,
         is_active ?? null,
-        categoryId
+        categoryId,
+        userId
     ]);
 
     return result.rows[0] || null;
 };
 
 // 5. Delete Category (Soft Delete)
-const deleteCategory = async (categoryId) => {
+const deleteCategory = async (categoryId, userId) => {
     const query = `
         UPDATE categories
         SET
             is_active = FALSE,
             updated_at = CURRENT_TIMESTAMP
-        WHERE category_id = $1
+        WHERE category_id = $1 AND user_id = $2
         RETURNING *;
     `;
 
-    const result = await pool.query(query, [categoryId]);
+    const result = await pool.query(query, [categoryId, userId]);
 
     return result.rows[0] || null;
 };

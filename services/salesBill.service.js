@@ -24,20 +24,21 @@ const SORT_COLUMNS = {
 };
 
 // 1. Get Next Suggested Invoice Number
-const getNextInvoiceNumber = async () => {
+const getNextInvoiceNumber = async (userId) => {
     const nextNumber = await getNextSequenceNumber(
         pool,
         "sales_bills",
         "invoice_number",
         "SAL",
-        false
+        false,
+        userId
     );
 
     return { next_invoice_number: nextNumber };
 };
 
 // 2. Create Sales Bill
-const createSalesBill = async (billData) => {
+const createSalesBill = async (billData, userId) => {
     const {
         customer_id,
         invoice_number,
@@ -52,17 +53,45 @@ const createSalesBill = async (billData) => {
     try {
         await client.query("BEGIN");
 
-        await fetchActiveParty(client, "customers", "customer_id", customer_id, "Customer");
+        await fetchActiveParty(client, "customers", "customer_id", customer_id, "Customer", userId);
 
-        const itemMap = await fetchItemMap(client, items);
-        const computed = calculateBillTotals(items, itemMap, discount, "selling_price");
+        const itemMap = await fetchItemMap(client, items, userId);
+        const computed = calculateBillTotals(items, itemMap, discount, "price");
 
         const resolvedInvoiceNumber = invoice_number
-            ? invoice_number
-            : await getNextSequenceNumber(client, "sales_bills", "invoice_number", "SAL", true);
+            ? invoice_number.trim().toUpperCase()
+            : await getNextSequenceNumber(client, "sales_bills", "invoice_number", "SAL", true, userId);
+
+        // Enforce per-business, per-financial-year invoice uniqueness (April 1 - March 31)
+        const dupInvoiceRes = await client.query(
+            `SELECT sales_bill_id
+             FROM sales_bills
+             WHERE user_id = $1
+               AND UPPER(TRIM(invoice_number)) = UPPER(TRIM($2))
+               AND (
+                   CASE
+                       WHEN EXTRACT(MONTH FROM bill_date) >= 4
+                           THEN EXTRACT(YEAR FROM bill_date)::int
+                       ELSE EXTRACT(YEAR FROM bill_date)::int - 1
+                   END
+               ) = (
+                   CASE
+                       WHEN EXTRACT(MONTH FROM $3::date) >= 4
+                           THEN EXTRACT(YEAR FROM $3::date)::int
+                       ELSE EXTRACT(YEAR FROM $3::date)::int - 1
+                   END
+               )
+             LIMIT 1;`,
+            [userId, resolvedInvoiceNumber, bill_date]
+        );
+
+        if (dupInvoiceRes.rows.length > 0) {
+            throw new AppError(409, "Invoice number already exists for this financial year");
+        }
 
         const billQuery = `
             INSERT INTO sales_bills (
+                user_id,
                 customer_id,
                 invoice_number,
                 bill_date,
@@ -75,11 +104,12 @@ const createSalesBill = async (billData) => {
                 balance_due,
                 status
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $8, 'Unpaid')
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $9, 'Unpaid')
             RETURNING *;
         `;
 
         const billResult = await client.query(billQuery, [
+            userId,
             customer_id,
             resolvedInvoiceNumber,
             bill_date,
@@ -114,7 +144,7 @@ const createSalesBill = async (billData) => {
 };
 
 // 3. Get All Sales Bills
-const getAllSalesBills = async (filters) => {
+const getAllSalesBills = async (filters, userId) => {
     const {
         page,
         limit,
@@ -128,8 +158,8 @@ const getAllSalesBills = async (filters) => {
     } = filters;
 
     const offset = (page - 1) * limit;
-    const conditions = [];
-    const params = [];
+    const conditions = ["sb.user_id = $1"];
+    const params = [userId];
 
     if (search) {
         params.push(`%${search}%`);
@@ -157,14 +187,14 @@ const getAllSalesBills = async (filters) => {
         conditions.push(`sb.bill_date <= $${params.length}`);
     }
 
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const whereClause = `WHERE ${conditions.join(" AND ")}`;
     const orderColumn = SORT_COLUMNS[sortBy] || "sb.created_at";
     const orderDir = sortOrder === "ASC" ? "ASC" : "DESC";
 
     const countQuery = `
         SELECT COUNT(*)::int AS total
         FROM sales_bills sb
-        LEFT JOIN customers c ON sb.customer_id = c.customer_id
+        LEFT JOIN customers c ON sb.customer_id = c.customer_id AND c.user_id = $1
         ${whereClause};
     `;
     const countResult = await pool.query(countQuery, params);
@@ -178,7 +208,7 @@ const getAllSalesBills = async (filters) => {
             c.mobile AS customer_mobile,
             c.state AS customer_state
         FROM sales_bills sb
-        LEFT JOIN customers c ON sb.customer_id = c.customer_id
+        LEFT JOIN customers c ON sb.customer_id = c.customer_id AND c.user_id = $1
         ${whereClause}
         ORDER BY ${orderColumn} ${orderDir}, sb.sales_bill_id DESC
         LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length};
@@ -193,7 +223,7 @@ const getAllSalesBills = async (filters) => {
 };
 
 // 4. Get Sales Bill Details
-const getSalesBillById = async (salesBillId) => {
+const getSalesBillById = async (salesBillId, userId) => {
     const billQuery = `
         SELECT
             sb.*,
@@ -204,11 +234,11 @@ const getSalesBillById = async (salesBillId) => {
             c.gst_number AS customer_gst_number,
             c.state AS customer_state
         FROM sales_bills sb
-        LEFT JOIN customers c ON sb.customer_id = c.customer_id
-        WHERE sb.sales_bill_id = $1;
+        LEFT JOIN customers c ON sb.customer_id = c.customer_id AND c.user_id = $2
+        WHERE sb.sales_bill_id = $1 AND sb.user_id = $2;
     `;
 
-    const billResult = await pool.query(billQuery, [salesBillId]);
+    const billResult = await pool.query(billQuery, [salesBillId, userId]);
     const bill = billResult.rows[0];
 
     if (!bill) {
@@ -233,7 +263,7 @@ const getSalesBillById = async (salesBillId) => {
 };
 
 // 5. Update Sales Bill
-const updateSalesBill = async (salesBillId, billData) => {
+const updateSalesBill = async (salesBillId, billData, userId) => {
     const {
         customer_id,
         bill_date,
@@ -248,8 +278,8 @@ const updateSalesBill = async (salesBillId, billData) => {
         await client.query("BEGIN");
 
         const existingResult = await client.query(
-            `SELECT * FROM sales_bills WHERE sales_bill_id = $1 FOR UPDATE;`,
-            [salesBillId]
+            `SELECT * FROM sales_bills WHERE sales_bill_id = $1 AND user_id = $2 FOR UPDATE;`,
+            [salesBillId, userId]
         );
         const existingBill = existingResult.rows[0];
 
@@ -271,7 +301,7 @@ const updateSalesBill = async (salesBillId, billData) => {
 
         const effectiveCustomerId = customer_id ?? existingBill.customer_id;
         if (customer_id !== undefined) {
-            await fetchActiveParty(client, "customers", "customer_id", effectiveCustomerId, "Customer");
+            await fetchActiveParty(client, "customers", "customer_id", effectiveCustomerId, "Customer", userId);
         }
 
         const effectiveBillDate = bill_date ?? toDateString(existingBill.bill_date);
@@ -292,8 +322,8 @@ const updateSalesBill = async (salesBillId, billData) => {
         let finalItems;
 
         if (items !== undefined) {
-            const itemMap = await fetchItemMap(client, items);
-            const computed = calculateBillTotals(items, itemMap, effectiveDiscount, "selling_price");
+            const itemMap = await fetchItemMap(client, items, userId);
+            const computed = calculateBillTotals(items, itemMap, effectiveDiscount, "price");
 
             await client.query(
                 `DELETE FROM sales_bill_items WHERE sales_bill_id = $1;`,
@@ -349,7 +379,7 @@ const updateSalesBill = async (salesBillId, billData) => {
                 balance_due = $8,
                 status = $9,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE sales_bill_id = $10
+            WHERE sales_bill_id = $10 AND user_id = $11
             RETURNING *;
         `;
 
@@ -363,7 +393,8 @@ const updateSalesBill = async (salesBillId, billData) => {
             grandTotal,
             balanceDue,
             status,
-            salesBillId
+            salesBillId,
+            userId
         ]);
 
         await client.query("COMMIT");
@@ -381,15 +412,15 @@ const updateSalesBill = async (salesBillId, billData) => {
 };
 
 // 6. Cancel Sales Bill
-const cancelSalesBill = async (salesBillId, cancellationReason) => {
+const cancelSalesBill = async (salesBillId, cancellationReason, userId) => {
     const client = await pool.connect();
 
     try {
         await client.query("BEGIN");
 
         const existingRes = await client.query(
-            `SELECT * FROM sales_bills WHERE sales_bill_id = $1 FOR UPDATE;`,
-            [salesBillId]
+            `SELECT * FROM sales_bills WHERE sales_bill_id = $1 AND user_id = $2 FOR UPDATE;`,
+            [salesBillId, userId]
         );
         const bill = existingRes.rows[0];
 
@@ -416,11 +447,11 @@ const cancelSalesBill = async (salesBillId, cancellationReason) => {
                 cancellation_reason = $1,
                 cancelled_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE sales_bill_id = $2
+            WHERE sales_bill_id = $2 AND user_id = $3
             RETURNING *;
         `;
 
-        const cancelledRes = await client.query(cancelQuery, [cancellationReason, salesBillId]);
+        const cancelledRes = await client.query(cancelQuery, [cancellationReason, salesBillId, userId]);
 
         await client.query("COMMIT");
         return cancelledRes.rows[0];
@@ -433,8 +464,8 @@ const cancelSalesBill = async (salesBillId, cancellationReason) => {
 };
 
 // 7. Get Print-Friendly Sales Bill Data
-const getSalesBillPrintData = async (salesBillId) => {
-    const bill = await getSalesBillById(salesBillId);
+const getSalesBillPrintData = async (salesBillId, userId) => {
+    const bill = await getSalesBillById(salesBillId, userId);
     if (!bill) {
         return null;
     }

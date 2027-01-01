@@ -18,7 +18,7 @@ const toDateString = (value) => {
  * - total_tax = sum(tax_amount)
  * - grand_total = subtotal - bill_discount + total_tax
  */
-const calculateBillTotals = (requestItems, itemMap, billDiscount = 0, priceField = "selling_price") => {
+const calculateBillTotals = (requestItems, itemMap, billDiscount = 0, priceField = "price") => {
     let subtotal = 0;
     let totalTax = 0;
     const computedItems = [];
@@ -118,12 +118,12 @@ const buildPagination = (total, page, limit) => ({
 });
 
 /**
- * Fetches a customer or vendor and ensures it exists and is active.
+ * Fetches a customer or vendor owned by the user and ensures it exists and is active.
  */
-const fetchActiveParty = async (db, table, idColumn, idValue, label) => {
+const fetchActiveParty = async (db, table, idColumn, idValue, label, userId) => {
     const result = await db.query(
-        `SELECT * FROM ${table} WHERE ${idColumn} = $1;`,
-        [idValue]
+        `SELECT * FROM ${table} WHERE ${idColumn} = $1 AND user_id = $2;`,
+        [idValue, userId]
     );
     const party = result.rows[0];
     if (!party) {
@@ -136,16 +136,16 @@ const fetchActiveParty = async (db, table, idColumn, idValue, label) => {
 };
 
 /**
- * Fetches master item records with unit_name for all requested items.
+ * Fetches master item records owned by the user with unit_name for all requested items.
  */
-const fetchItemMap = async (db, requestItems) => {
+const fetchItemMap = async (db, requestItems, userId) => {
     const uniqueIds = [...new Set(requestItems.map((item) => item.item_id))];
     const result = await db.query(
         `SELECT i.*, u.unit_name
          FROM items i
-         LEFT JOIN units u ON i.unit_id = u.unit_id
-         WHERE i.item_id = ANY($1::uuid[]);`,
-        [uniqueIds]
+         LEFT JOIN units u ON i.unit_id = u.unit_id AND u.user_id = $2
+         WHERE i.item_id = ANY($1::uuid[]) AND i.user_id = $2;`,
+        [uniqueIds, userId]
     );
 
     const itemMap = new Map();
@@ -156,11 +156,11 @@ const fetchItemMap = async (db, requestItems) => {
 };
 
 /**
- * Computes next sequential bill/reference number, optionally acquiring a transaction-scoped advisory lock.
+ * Computes next sequential bill/reference number for the user, optionally acquiring a transaction-scoped advisory lock.
  */
-const getNextSequenceNumber = async (db, table, column, prefix, acquireLock = false) => {
+const getNextSequenceNumber = async (db, table, column, prefix, acquireLock = false, userId) => {
     if (acquireLock) {
-        await db.query("SELECT pg_advisory_xact_lock(hashtext($1));", [`${table}_${column}`]);
+        await db.query("SELECT pg_advisory_xact_lock(hashtext($1));", [`${table}_${column}_${userId}`]);
     }
 
     const pattern = `^${prefix}-(\\d+)$`;
@@ -168,8 +168,9 @@ const getNextSequenceNumber = async (db, table, column, prefix, acquireLock = fa
     const result = await db.query(
         `SELECT COALESCE(MAX(CAST(SUBSTRING(${column} FROM $1) AS INTEGER)), 0) + 1 AS next_num
          FROM ${table}
-         WHERE ${column} ~ $2;`,
-        [pattern, matchPattern]
+         WHERE user_id = $3
+           AND ${column} ~ $2;`,
+        [pattern, matchPattern, userId]
     );
 
     return formatSequenceNumber(prefix, result.rows[0].next_num);

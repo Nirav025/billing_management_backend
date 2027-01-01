@@ -28,11 +28,8 @@ const createItemSchema = z.object({
     description: z.string().trim().nullable().optional(),
     sku: z.string().trim().nullable().optional(),
 
-    selling_price: numberField("Selling price")
-        .pipe(z.number().nonnegative("Selling price cannot be negative")),
-
-    purchase_price: numberField("Purchase price")
-        .pipe(z.number().nonnegative("Purchase price cannot be negative")),
+    price: numberField("Price")
+        .pipe(z.number().nonnegative("Price cannot be negative")),
 
     hsn_code: z.string().trim()
         .max(20, "HSN code cannot exceed 20 characters")
@@ -61,12 +58,8 @@ const updateItemSchema = z.object({
     description: z.string().trim().nullable().optional(),
     sku: z.string().trim().nullable().optional(),
 
-    selling_price: numberField("Selling price")
-        .pipe(z.number().nonnegative("Selling price cannot be negative"))
-        .optional(),
-
-    purchase_price: numberField("Purchase price")
-        .pipe(z.number().nonnegative("Purchase price cannot be negative"))
+    price: numberField("Price")
+        .pipe(z.number().nonnegative("Price cannot be negative"))
         .optional(),
 
     hsn_code: z.string().trim()

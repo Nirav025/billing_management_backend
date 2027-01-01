@@ -4,7 +4,7 @@ const sendResponse = require("../utils/apiResponse");
 // 1. Create Vendor
 const createVendor = async (req, res, next) => {
     try {
-        const vendor = await vendorService.createVendor(req.body);
+        const vendor = await vendorService.createVendor(req.body, req.user.user_id);
         return sendResponse(res, 201, "Vendor created successfully", vendor);
     } catch (error) {
         next(error);
@@ -14,7 +14,7 @@ const createVendor = async (req, res, next) => {
 // 2. Get All Vendors
 const getAllVendors = async (req, res, next) => {
     try {
-        const data = await vendorService.getAllVendors(req.validatedQuery);
+        const data = await vendorService.getAllVendors(req.validatedQuery, req.user.user_id);
         return sendResponse(res, 200, "Vendors fetched successfully", data);
     } catch (error) {
         next(error);
@@ -24,7 +24,10 @@ const getAllVendors = async (req, res, next) => {
 // 3. Get Vendor By ID
 const getVendorById = async (req, res, next) => {
     try {
-        const vendor = await vendorService.getVendorById(req.validatedParams.id);
+        const vendor = await vendorService.getVendorById(
+            req.validatedParams.id,
+            req.user.user_id
+        );
 
         if (!vendor) {
             return sendResponse(res, 404, "Vendor not found");
@@ -41,7 +44,8 @@ const updateVendor = async (req, res, next) => {
     try {
         const vendor = await vendorService.updateVendor(
             req.validatedParams.id,
-            req.body
+            req.body,
+            req.user.user_id
         );
 
         if (!vendor) {
@@ -59,7 +63,8 @@ const updateVendorStatus = async (req, res, next) => {
     try {
         const vendor = await vendorService.updateVendorStatus(
             req.validatedParams.id,
-            req.body.is_active
+            req.body.is_active,
+            req.user.user_id
         );
 
         if (!vendor) {

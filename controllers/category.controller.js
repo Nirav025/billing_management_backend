@@ -5,7 +5,7 @@ const sendResponse = require("../utils/apiResponse");
 // 1. Create Category
 const createCategory = async (req, res, next) => {
     try {
-        const category = await categoryService.createCategory(req.body);
+        const category = await categoryService.createCategory(req.body, req.user.user_id);
 
         return sendResponse(
             res,
@@ -21,7 +21,7 @@ const createCategory = async (req, res, next) => {
 // 2. Get All Categories
 const getAllCategories = async (req, res, next) => {
     try {
-        const categories = await categoryService.getAllCategories();
+        const categories = await categoryService.getAllCategories(req.user.user_id);
 
         return sendResponse(
             res,
@@ -38,7 +38,8 @@ const getAllCategories = async (req, res, next) => {
 const getCategoryById = async (req, res, next) => {
     try {
         const category = await categoryService.getCategoryById(
-            req.params.id
+            req.params.id,
+            req.user.user_id
         );
 
         if (!category) {
@@ -61,7 +62,8 @@ const updateCategory = async (req, res, next) => {
     try {
         const category = await categoryService.updateCategory(
             req.params.id,
-            req.body
+            req.body,
+            req.user.user_id
         );
 
         if (!category) {
@@ -83,7 +85,8 @@ const updateCategory = async (req, res, next) => {
 const deleteCategory = async (req, res, next) => {
     try {
         const category = await categoryService.deleteCategory(
-            req.params.id
+            req.params.id,
+            req.user.user_id
         );
 
         if (!category) {

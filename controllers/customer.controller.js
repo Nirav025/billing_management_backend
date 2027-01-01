@@ -4,7 +4,7 @@ const sendResponse = require("../utils/apiResponse");
 // 1. Create Customer
 const createCustomer = async (req, res, next) => {
     try {
-        const customer = await customerService.createCustomer(req.body);
+        const customer = await customerService.createCustomer(req.body, req.user.user_id);
         return sendResponse(res, 201, "Customer created successfully", customer);
     } catch (error) {
         next(error);
@@ -14,7 +14,7 @@ const createCustomer = async (req, res, next) => {
 // 2. Get All Customers
 const getAllCustomers = async (req, res, next) => {
     try {
-        const data = await customerService.getAllCustomers(req.validatedQuery);
+        const data = await customerService.getAllCustomers(req.validatedQuery, req.user.user_id);
         return sendResponse(res, 200, "Customers fetched successfully", data);
     } catch (error) {
         next(error);
@@ -24,7 +24,10 @@ const getAllCustomers = async (req, res, next) => {
 // 3. Get Customer By ID
 const getCustomerById = async (req, res, next) => {
     try {
-        const customer = await customerService.getCustomerById(req.validatedParams.id);
+        const customer = await customerService.getCustomerById(
+            req.validatedParams.id,
+            req.user.user_id
+        );
 
         if (!customer) {
             return sendResponse(res, 404, "Customer not found");
@@ -41,7 +44,8 @@ const updateCustomer = async (req, res, next) => {
     try {
         const customer = await customerService.updateCustomer(
             req.validatedParams.id,
-            req.body
+            req.body,
+            req.user.user_id
         );
 
         if (!customer) {
@@ -59,7 +63,8 @@ const updateCustomerStatus = async (req, res, next) => {
     try {
         const customer = await customerService.updateCustomerStatus(
             req.validatedParams.id,
-            req.body.is_active
+            req.body.is_active,
+            req.user.user_id
         );
 
         if (!customer) {

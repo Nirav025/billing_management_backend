@@ -5,7 +5,7 @@ const sendResponse = require("../utils/apiResponse");
 // 1. Create Unit
 const createUnit = async (req, res, next) => {
     try {
-        const unit = await unitService.createUnit(req.body);
+        const unit = await unitService.createUnit(req.body, req.user.user_id);
 
         return sendResponse(res, 201, "Unit created successfully", unit);
     } catch (error) {
@@ -16,7 +16,7 @@ const createUnit = async (req, res, next) => {
 // 2. Get All Units
 const getAllUnits = async (req, res, next) => {
     try {
-        const units = await unitService.getAllUnits();
+        const units = await unitService.getAllUnits(req.user.user_id);
 
         return sendResponse(res, 200, "Units fetched successfully", units);
     } catch (error) {
@@ -27,7 +27,7 @@ const getAllUnits = async (req, res, next) => {
 // 3. Get Unit By ID
 const getUnitById = async (req, res, next) => {
     try {
-        const unit = await unitService.getUnitById(req.params.id);
+        const unit = await unitService.getUnitById(req.params.id, req.user.user_id);
 
         if (!unit) {
             return sendResponse(res, 404, "Unit not found");
@@ -44,7 +44,8 @@ const updateUnit = async (req, res, next) => {
     try {
         const unit = await unitService.updateUnit(
             req.params.id,
-            req.body
+            req.body,
+            req.user.user_id
         );
 
         if (!unit) {
@@ -60,7 +61,7 @@ const updateUnit = async (req, res, next) => {
 // 5. Delete Unit
 const deleteUnit = async (req, res, next) => {
     try {
-        const unit = await unitService.deleteUnit(req.params.id);
+        const unit = await unitService.deleteUnit(req.params.id, req.user.user_id);
 
         if (!unit) {
             return sendResponse(res, 404, "Unit not found");
