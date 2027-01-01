@@ -2,11 +2,12 @@ const express = require("express");
 const router = express.Router();
 
 const salesBillController = require("../controllers/salesBill.controller");
+const creditNoteController = require("../controllers/creditNote.controller");
 const validate = require("../middlewares/validate.middleware");
+const { createCreditNoteSchema } = require("../validations/creditNote.validation");
 
 const {
-    createSalesBillSchema,
-    updateSalesBillSchema,
+    saveSalesBillSchema,
     cancelSalesBillSchema,
     salesBillIdParamSchema,
     listSalesBillQuerySchema
@@ -21,7 +22,7 @@ router.get(
 // 2. Create Sales Bill
 router.post(
     "/",
-    validate(createSalesBillSchema),
+    validate(saveSalesBillSchema),
     salesBillController.createSalesBill
 );
 
@@ -46,11 +47,11 @@ router.get(
     salesBillController.getSalesBillById
 );
 
-// 6. Update Sales Bill
+// 6. Update Or Issue A Draft
 router.put(
     "/:id",
     validate.params(salesBillIdParamSchema),
-    validate(updateSalesBillSchema),
+    validate(saveSalesBillSchema),
     salesBillController.updateSalesBill
 );
 
@@ -60,6 +61,28 @@ router.patch(
     validate.params(salesBillIdParamSchema),
     validate(cancelSalesBillSchema),
     salesBillController.cancelSalesBill
+);
+
+// 8. Delete A Draft
+router.delete(
+    "/:id",
+    validate.params(salesBillIdParamSchema),
+    salesBillController.deleteDraftSalesBill
+);
+
+// 9. Get What Can Still Be Credited
+router.get(
+    "/:id/creditable-lines",
+    validate.params(salesBillIdParamSchema),
+    creditNoteController.getCreditableLines
+);
+
+// 10. Issue A Credit Note
+router.post(
+    "/:id/credit-notes",
+    validate.params(salesBillIdParamSchema),
+    validate(createCreditNoteSchema),
+    creditNoteController.createCreditNote
 );
 
 module.exports = router;

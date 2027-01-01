@@ -73,7 +73,23 @@ const deleteItem = async (req, res, next) => {
     }
 };
 
+// 6. Delete A Item That Was Never Used
+const deleteItemPermanently = async (req, res, next) => {
+    try {
+        const deleted = await itemService.deleteItemPermanently(req.validatedParams.id, req.user.user_id);
+
+        if (!deleted) {
+            return sendResponse(res, 404, "Item not found");
+        }
+
+        return sendResponse(res, 200, "Item deleted successfully", deleted);
+    } catch (error) {
+        next(error);
+    }
+};
+
 module.exports = {
+    deleteItemPermanently,
     createItem,
     getAllItems,
     getItemById,

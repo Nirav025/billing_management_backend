@@ -3,6 +3,7 @@ const router = express.Router();
 
 const categoryController = require("../controllers/category.controller");
 const validate = require("../middlewares/validate.middleware");
+const { idParamSchema } = require("../utils/validationHelpers");
 
 const {
     createCategorySchema,
@@ -39,6 +40,13 @@ router.put(
 router.delete(
     "/:id",
     categoryController.deleteCategory
+);
+
+// Delete A Category That Was Never Used
+router.delete(
+    "/:id/permanent",
+    validate.params(idParamSchema("id", "Category ID")),
+    categoryController.deleteCategoryPermanently
 );
 
 module.exports = router;

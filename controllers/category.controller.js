@@ -104,7 +104,23 @@ const deleteCategory = async (req, res, next) => {
     }
 };
 
+// 6. Delete A Category That Was Never Used
+const deleteCategoryPermanently = async (req, res, next) => {
+    try {
+        const deleted = await categoryService.deleteCategoryPermanently(req.validatedParams.id, req.user.user_id);
+
+        if (!deleted) {
+            return sendResponse(res, 404, "Category not found");
+        }
+
+        return sendResponse(res, 200, "Category deleted successfully", deleted);
+    } catch (error) {
+        next(error);
+    }
+};
+
 module.exports = {
+    deleteCategoryPermanently,
     createCategory,
     getAllCategories,
     getCategoryById,

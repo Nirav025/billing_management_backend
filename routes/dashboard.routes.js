@@ -47,4 +47,11 @@ router.get(
     dashboardController.getVendorPayables
 );
 
+// 6. GST Summary
+router.get(
+    "/gst-summary",
+    validate.query(dateFilterSchema),
+    dashboardController.getGstSummary
+);
+
 module.exports = router;

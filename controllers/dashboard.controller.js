@@ -63,7 +63,18 @@ const getVendorPayables = async (req, res, next) => {
     }
 };
 
+// 6. GST Summary
+const getGstSummary = async (req, res, next) => {
+    try {
+        const data = await dashboardService.getGstSummary(req.validatedQuery, req.user.user_id);
+        return sendResponse(res, 200, "GST summary fetched successfully", data);
+    } catch (error) {
+        next(error);
+    }
+};
+
 module.exports = {
+    getGstSummary,
     getSummary,
     getSalesPurchaseChart,
     getTopSellingItems,

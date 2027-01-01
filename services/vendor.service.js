@@ -1,5 +1,7 @@
 const pool = require("../config/db");
+const deleteIfUnused = require("../utils/deleteIfUnused");
 const { buildPagination } = require("../utils/billHelpers");
+const { assertValidUpdate, getGstDetailErrors } = require("../utils/validationHelpers");
 
 const SORT_COLUMNS = {
     vendor_name: "vendor_name",
@@ -119,6 +121,15 @@ const updateVendor = async (vendorId, vendorData, userId) => {
         is_active
     } = vendorData;
 
+    const existing = await getVendorById(vendorId, userId);
+    if (!existing) return null;
+    assertValidUpdate(
+        existing,
+        vendorData,
+        ["gst_number", "state"],
+        getGstDetailErrors
+    );
+
     const query = `
         UPDATE vendors
         SET
@@ -169,7 +180,17 @@ const updateVendorStatus = async (vendorId, isActive, userId) => {
     return result.rows[0] || null;
 };
 
+// 6. Delete A Vendor That Was Never Used
+const deleteVendorPermanently = (vendorId, userId) =>
+    deleteIfUnused({
+        table: "vendors",
+        idColumn: "vendor_id",
+        label: "vendor",
+        usedBy: { table: "purchase_bills", column: "purchase_bill_id", noun: "bill" }
+    }, vendorId, userId);
+
 module.exports = {
+    deleteVendorPermanently,
     createVendor,
     getAllVendors,
     getVendorById,

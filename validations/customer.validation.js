@@ -4,8 +4,11 @@ const {
     optionalNullableString,
     booleanQueryPreprocess,
     listQuerySchema,
+    PAN_REGEX,
     gstNumberSchema,
-    validateGstinStateConsistency
+    stateSchema,
+    getGstDetailErrors,
+    refineWith
 } = require("../utils/validationHelpers");
 
 const adharSchema = z.preprocess(
@@ -31,7 +34,7 @@ const panSchema = z.preprocess(
         return val;
     },
     z.string()
-        .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, "PAN number must be in valid format (e.g. ABCDE1234F)")
+        .regex(PAN_REGEX, "PAN is not valid (e.g. AAPFU0939F)")
         .nullable()
         .optional()
 );
@@ -65,6 +68,27 @@ const emailSchema = z.preprocess(
         .optional()
 );
 
+/**
+ * A customer is GST-registered when a GSTIN is given or is_gst_registered is sent as true.
+ * The flag is only checked, not saved: a saved GSTIN is what marks a registered customer.
+ */
+const getCustomerGstErrors = (customer) => {
+    const errors = getGstDetailErrors(customer);
+    if (customer.is_gst_registered && !customer.gst_number) {
+        errors.push({
+            field: "gst_number",
+            message: "GSTIN is required for a GST-registered customer"
+        });
+    }
+    if (customer.gst_number && !customer.address) {
+        errors.push({
+            field: "address",
+            message: "Address is required for a GST-registered customer"
+        });
+    }
+    return errors;
+};
+
 const createCustomerSchema = z.object({
     customer_name: z
         .string()
@@ -77,8 +101,10 @@ const createCustomerSchema = z.object({
     gst_number: gstNumberSchema,
     adhar_number: adharSchema,
     pan_number: panSchema,
-    state: optionalNullableString(100, "State")
-}).superRefine(validateGstinStateConsistency);
+    state: stateSchema,
+    is_gst_registered: z.boolean().optional(),
+    allow_duplicate: z.boolean().optional()
+}).superRefine(refineWith(getCustomerGstErrors));
 
 const updateCustomerSchema = z.object({
     customer_name: z
@@ -93,12 +119,14 @@ const updateCustomerSchema = z.object({
     gst_number: gstNumberSchema,
     adhar_number: adharSchema,
     pan_number: panSchema,
-    state: optionalNullableString(100, "State"),
+    state: stateSchema,
+    is_gst_registered: z.boolean().optional(),
+    allow_duplicate: z.boolean().optional(),
     is_active: booleanQueryPreprocess.optional()
 }).refine(
     (data) => Object.keys(data).length > 0,
     "Please provide at least one field to update"
-).superRefine(validateGstinStateConsistency);
+);
 
 const updateCustomerStatusSchema = z.object({
     is_active: booleanQueryPreprocess
@@ -114,6 +142,7 @@ const listCustomerQuerySchema = listQuerySchema(
 });
 
 module.exports = {
+    getCustomerGstErrors,
     createCustomerSchema,
     updateCustomerSchema,
     updateCustomerStatusSchema,

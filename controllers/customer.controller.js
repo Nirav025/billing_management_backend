@@ -78,7 +78,23 @@ const updateCustomerStatus = async (req, res, next) => {
     }
 };
 
+// 6. Delete A Customer That Was Never Used
+const deleteCustomerPermanently = async (req, res, next) => {
+    try {
+        const deleted = await customerService.deleteCustomerPermanently(req.validatedParams.id, req.user.user_id);
+
+        if (!deleted) {
+            return sendResponse(res, 404, "Customer not found");
+        }
+
+        return sendResponse(res, 200, "Customer deleted successfully", deleted);
+    } catch (error) {
+        next(error);
+    }
+};
+
 module.exports = {
+    deleteCustomerPermanently,
     createCustomer,
     getAllCustomers,
     getCustomerById,

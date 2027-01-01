@@ -4,6 +4,7 @@ const router = express.Router();
 
 const itemController = require("../controllers/item.controller");
 const validate = require("../middlewares/validate.middleware");
+const { idParamSchema } = require("../utils/validationHelpers");
 
 const {
     createItemSchema,
@@ -24,5 +25,12 @@ router.put("/:id", validate(updateItemSchema), itemController.updateItem);
 
 // Delete Item
 router.delete("/:id", itemController.deleteItem);
+
+// Delete A Item That Was Never Used
+router.delete(
+    "/:id/permanent",
+    validate.params(idParamSchema("id", "Item ID")),
+    itemController.deleteItemPermanently
+);
 
 module.exports = router;

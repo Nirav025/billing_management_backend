@@ -49,4 +49,11 @@ router.patch(
     customerController.updateCustomerStatus
 );
 
+// Delete A Customer That Was Never Used
+router.delete(
+    "/:id/permanent",
+    validate.params(customerIdParamSchema),
+    customerController.deleteCustomerPermanently
+);
+
 module.exports = router;

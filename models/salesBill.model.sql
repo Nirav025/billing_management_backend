@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS sales_bills (
     balance_due DECIMAL(12,2) NOT NULL,
     status VARCHAR(30) NOT NULL DEFAULT 'Unpaid'
         CHECK (status IN ('Unpaid', 'Partially Paid', 'Paid', 'Cancelled')),
+    customer_snapshot JSONB,
+    place_of_supply VARCHAR(2),
+    tax_type VARCHAR(10),
     cancellation_reason TEXT,
     cancelled_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -9,6 +9,9 @@ CREATE TABLE IF NOT EXISTS purchase_bill_items (
     discount DECIMAL(12,2) NOT NULL DEFAULT 0 CHECK (discount >= 0),
     gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0 CHECK (gst_rate >= 0 AND gst_rate <= 100),
     tax_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+    cgst_amount DECIMAL(12,2),
+    sgst_amount DECIMAL(12,2),
+    igst_amount DECIMAL(12,2),
     line_total DECIMAL(12,2) NOT NULL
 );
 

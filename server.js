@@ -39,6 +39,8 @@ app.use(
 );
 
 // Middleware
+// The business profile carries a logo and a signature image, so it gets a larger limit
+app.use("/api/business-profile", express.json({ limit: "1mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
@@ -65,6 +67,9 @@ const salesPaymentRoutes = require("./routes/salesPayment.routes");
 const purchaseBillRoutes = require("./routes/purchaseBill.routes");
 const purchasePaymentRoutes = require("./routes/purchasePayment.routes");
 const dashboardRoutes = require("./routes/dashboard.routes");
+const gstStateRoutes = require("./routes/gstState.routes");
+const creditNoteRoutes = require("./routes/creditNote.routes");
+const businessProfileRoutes = require("./routes/businessProfile.routes");
 
 app.use("/api/categories", authMiddleware, categoryRoutes);
 app.use("/api/units", authMiddleware, unitRoutes);
@@ -76,6 +81,9 @@ app.use("/api/sales-bills", authMiddleware, salesBillRoutes);
 app.use("/api/purchase-bills/:billId/payments", authMiddleware, purchasePaymentRoutes);
 app.use("/api/purchase-bills", authMiddleware, purchaseBillRoutes);
 app.use("/api/dashboard", authMiddleware, dashboardRoutes);
+app.use("/api/gst-states", authMiddleware, gstStateRoutes);
+app.use("/api/credit-notes", authMiddleware, creditNoteRoutes);
+app.use("/api/business-profile", authMiddleware, businessProfileRoutes);
 
 // Global Error Middleware (always after routes)
 app.use(errorMiddleware);

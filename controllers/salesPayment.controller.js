@@ -54,8 +54,26 @@ const getSalesPaymentById = async (req, res, next) => {
     }
 };
 
+// 4. Reverse a Sales Payment
+const reverseSalesPayment = async (req, res, next) => {
+    try {
+        const { billId, paymentId } = req.validatedParams;
+        const payment = await salesPaymentService.reverseSalesPayment(
+            billId,
+            paymentId,
+            req.body.reversal_reason,
+            req.user.user_id
+        );
+
+        return sendResponse(res, 200, "Payment reversed successfully", payment);
+    } catch (error) {
+        next(error);
+    }
+};
+
 module.exports = {
     addSalesPayment,
     getSalesPaymentsByBillId,
-    getSalesPaymentById
+    getSalesPaymentById,
+    reverseSalesPayment
 };

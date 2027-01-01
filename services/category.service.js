@@ -1,5 +1,6 @@
 
 const pool = require("../config/db");
+const deleteIfUnused = require("../utils/deleteIfUnused");
 
 // 1. Create Category
 const createCategory = async (categoryData, userId) => {
@@ -137,7 +138,17 @@ const deleteCategory = async (categoryId, userId) => {
     return result.rows[0] || null;
 };
 
+// 6. Delete A Category That Was Never Used
+const deleteCategoryPermanently = (categoryId, userId) =>
+    deleteIfUnused({
+        table: "categories",
+        idColumn: "category_id",
+        label: "category",
+        usedBy: { table: "items", column: "item_id", noun: "item" }
+    }, categoryId, userId);
+
 module.exports = {
+    deleteCategoryPermanently,
     createCategory,
     getAllCategories,
     getCategoryById,

@@ -1,5 +1,44 @@
 const pool = require("../config/db");
+const deleteIfUnused = require("../utils/deleteIfUnused");
+const AppError = require("../utils/appError");
 const { buildPagination } = require("../utils/billHelpers");
+const { assertValidUpdate } = require("../utils/validationHelpers");
+const { getCustomerGstErrors } = require("../validations/customer.validation");
+
+/**
+ * Finds a saved customer with the same GSTIN or mobile number. Mobile numbers are compared by
+ * their last ten digits, so +91 and spaces make no difference.
+ */
+const findDuplicateCustomer = async ({ mobile, gst_number: gstin }, userId, excludedId = null) => {
+    const mobileDigits = String(mobile ?? "").replace(/\D/g, "").slice(-10);
+    if (!gstin && !mobileDigits) return null;
+
+    const result = await pool.query(
+        `SELECT customer_id, customer_name, mobile, gst_number, state, is_active, gst_number = $2 AS same_gstin
+         FROM customers
+         WHERE user_id = $1
+           AND customer_id IS DISTINCT FROM $4
+           AND (gst_number = $2
+                OR ($3 <> '' AND RIGHT(REGEXP_REPLACE(mobile, '\\D', '', 'g'), 10) = $3))
+         ORDER BY is_active DESC, (gst_number = $2) DESC NULLS LAST, created_at
+         LIMIT 1;`,
+        [userId, gstin ?? null, mobileDigits, excludedId]
+    );
+    return result.rows[0] || null;
+};
+
+const assertNoDuplicateCustomer = async (details, userId, excludedId) => {
+    const duplicate = await findDuplicateCustomer(details, userId, excludedId);
+    if (!duplicate) return;
+
+    const { same_gstin: isSameGstin, ...customer } = duplicate;
+    throw new AppError(
+        409,
+        `${customer.customer_name} is already saved with this ${isSameGstin ? "GSTIN" : "mobile number"}`,
+        null,
+        { duplicate_customer: customer }
+    );
+};
 
 const SORT_COLUMNS = {
     customer_name: "customer_name",
@@ -34,8 +73,13 @@ const createCustomer = async (customerData, userId) => {
         gst_number,
         adhar_number,
         pan_number,
-        state
+        state,
+        allow_duplicate: isDuplicateAllowed
     } = customerData;
+
+    if (!isDuplicateAllowed) {
+        await assertNoDuplicateCustomer(customerData, userId);
+    }
 
     const query = `
         INSERT INTO customers (
@@ -140,6 +184,23 @@ const updateCustomer = async (customerId, customerData, userId) => {
         is_active
     } = customerData;
 
+    const existing = await getCustomerById(customerId, userId);
+    if (!existing) return null;
+    assertValidUpdate(
+        existing,
+        customerData,
+        ["gst_number", "pan_number", "state", "address", "is_gst_registered"],
+        getCustomerGstErrors
+    );
+
+    // Only a newly entered number is checked, so customers saved earlier stay editable
+    if (!customerData.allow_duplicate) {
+        await assertNoDuplicateCustomer({
+            mobile: mobile !== existing.mobile ? mobile : null,
+            gst_number: gst_number !== existing.gst_number ? gst_number : null
+        }, userId, customerId);
+    }
+
     const query = `
         UPDATE customers
         SET
@@ -196,7 +257,17 @@ const updateCustomerStatus = async (customerId, isActive, userId) => {
     return result.rows[0] || null;
 };
 
+// 6. Delete A Customer That Was Never Used
+const deleteCustomerPermanently = (customerId, userId) =>
+    deleteIfUnused({
+        table: "customers",
+        idColumn: "customer_id",
+        label: "customer",
+        usedBy: { table: "sales_bills", column: "sales_bill_id", noun: "bill" }
+    }, customerId, userId);
+
 module.exports = {
+    deleteCustomerPermanently,
     createCustomer,
     getAllCustomers,
     getCustomerById,

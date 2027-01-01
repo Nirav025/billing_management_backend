@@ -6,6 +6,7 @@ const validate = require("../middlewares/validate.middleware");
 
 const {
     createPurchasePaymentSchema,
+    reversePurchasePaymentSchema,
     purchasePaymentBillIdParamSchema,
     purchasePaymentDetailParamSchema
 } = require("../validations/purchasePayment.validation");
@@ -30,6 +31,14 @@ router.get(
     "/:paymentId",
     validate.params(purchasePaymentDetailParamSchema),
     purchasePaymentController.getPurchasePaymentById
+);
+
+// 4. Reverse a Purchase Payment
+router.patch(
+    "/:paymentId/reverse",
+    validate.params(purchasePaymentDetailParamSchema),
+    validate(reversePurchasePaymentSchema),
+    purchasePaymentController.reversePurchasePayment
 );
 
 module.exports = router;

@@ -2,15 +2,32 @@ const pool = require("../config/db");
 const AppError = require("../utils/appError");
 const {
     round2,
-    toDateString,
     calculateBillTotals,
+    withLineBreakdown,
+    buildInvoiceFigures,
+    sumTaxSplit,
     derivePaymentStatus,
     buildPagination,
     fetchActiveParty,
+    toPartySnapshot,
     fetchItemMap,
     getNextSequenceNumber,
     insertBillItems
 } = require("../utils/billHelpers");
+const { getGstRates } = require("../utils/gstRates");
+const { getGstStateCode, getStateFromGstin, getHsnError } = require("../utils/validationHelpers");
+const { getTaxType, resolveSalesTax, getStateName } = require("../utils/taxSplit");
+const { getBusinessProfile, toSupplierSnapshot } = require("./businessProfile.service");
+const { insertSalesPayment } = require("./salesPayment.service");
+const { getCreditNotesByBillId } = require("./creditNote.service");
+
+const WALK_IN_CUSTOMER = "Walk-in customer";
+
+// From this taxable value on, a bill to an unregistered buyer needs the buyer's details (Rule 46)
+const BUYER_DETAILS_THRESHOLD = 50000;
+
+// Details saved with the bill. Bills created before snapshots existed fall back to the live customer.
+const CUSTOMER_DETAILS = "COALESCE(sb.customer_snapshot, to_jsonb(c))";
 
 const SORT_COLUMNS = {
     invoice_number: "sb.invoice_number",
@@ -20,7 +37,15 @@ const SORT_COLUMNS = {
     balance_due: "sb.balance_due",
     status: "sb.status",
     created_at: "sb.created_at",
-    customer_name: "c.customer_name"
+    customer_name: `${CUSTOMER_DETAILS}->>'customer_name'`
+};
+
+/**
+ * Heading required for the items on the bill (Rules 46, 46A and 49).
+ */
+const getDocumentTitle = (items) => {
+    if (items.every((item) => item.is_exempt)) return "BILL OF SUPPLY";
+    return items.some((item) => item.is_exempt) ? "INVOICE-CUM-BILL OF SUPPLY" : "TAX INVOICE";
 };
 
 // 1. Get Next Suggested Invoice Number
@@ -37,15 +62,121 @@ const getNextInvoiceNumber = async (userId) => {
     return { next_invoice_number: nextNumber };
 };
 
-// 2. Create Sales Bill
-const createSalesBill = async (billData, userId) => {
+/**
+ * Buyer details saved with the bill: the chosen customer's, or whatever was entered for a
+ * walk-in sale. Details entered on the bill also fill gaps in an unregistered customer's record.
+ */
+const resolveBuyer = async (client, customerId, enteredBuyer, userId) => {
+    const entered = enteredBuyer || {};
+    if (!customerId) {
+        return {
+            customer_name: entered.customer_name || WALK_IN_CUSTOMER,
+            mobile: entered.mobile ?? null,
+            email: null,
+            address: entered.address ?? null,
+            gst_number: null,
+            state: entered.state ?? null
+        };
+    }
+
+    const customer = await fetchActiveParty(client, "customers", "customer_id", customerId, "Customer", userId);
+    const buyer = toPartySnapshot(customer, "customer_name");
+    if (buyer.gst_number) return buyer;
+    return {
+        ...buyer,
+        address: buyer.address || (entered.address ?? null),
+        state: buyer.state || (entered.state ?? null)
+    };
+};
+
+/**
+ * Checks everything a GST document needs before a bill can be issued. Drafts skip this.
+ */
+const assertCanIssue = (profile, buyer, computed) => {
+    if (profile.unsupported_reason) {
+        throw new AppError(409, profile.unsupported_reason);
+    }
+
+    if (buyer.gst_number) {
+        if (getDocumentTitle(computed.items) === "INVOICE-CUM-BILL OF SUPPLY") {
+            throw new AppError(
+                400,
+                "A GST-registered customer needs two bills here: a tax invoice for the taxable items and a bill of supply for the exempt items"
+            );
+        }
+        if (!buyer.address) {
+            throw new AppError(400, "Add the customer's address. It is required for a GST-registered customer");
+        }
+        const missing = computed.items.find(
+            (item) => !item.hsn_code || getHsnError(item.hsn_code, item.item_type)
+        );
+        if (missing) {
+            const codeName = missing.item_type === "service" ? "SAC" : "HSN";
+            throw new AppError(
+                400,
+                `Add a valid ${codeName} code to ${missing.item_name}. It is required on bills to GST-registered customers`
+            );
+        }
+        return;
+    }
+
+    if (computed.subtotal >= BUYER_DETAILS_THRESHOLD) {
+        const errors = [
+            [!buyer.customer_name || buyer.customer_name === WALK_IN_CUSTOMER, "customer_name", "Name"],
+            [!buyer.address, "address", "Address"],
+            [!buyer.state, "state", "State"]
+        ]
+            .filter(([isMissing]) => isMissing)
+            .map(([, field, label]) => ({
+                field: `buyer.${field}`,
+                message: `${label} is required when the taxable value is ₹50,000 or more`
+            }));
+        if (errors.length > 0) {
+            throw new AppError(
+                400,
+                "The customer's name, address and state are required when the taxable value is ₹50,000 or more",
+                errors
+            );
+        }
+    }
+};
+
+const assertInvoiceNumberFree = async (client, invoiceNumber, billDate, userId) => {
+    // Per business and financial year (April 1 - March 31)
+    const result = await client.query(
+        `SELECT 1
+         FROM sales_bills
+         WHERE user_id = $1
+           AND UPPER(TRIM(invoice_number)) = UPPER(TRIM($2))
+           AND EXTRACT(YEAR FROM bill_date - INTERVAL '3 months')
+             = EXTRACT(YEAR FROM $3::date - INTERVAL '3 months')
+         LIMIT 1;`,
+        [userId, invoiceNumber, billDate]
+    );
+    if (result.rows.length > 0) {
+        throw new AppError(409, "Invoice number already exists for this financial year");
+    }
+};
+
+/**
+ * Creates a bill, or saves and issues an existing draft. Issuing gives the bill its number and
+ * fixes the seller, buyer and item details on it, and can record the first payment with it.
+ */
+const saveSalesBill = async (draftId, billData, userId) => {
     const {
         customer_id,
+        buyer: enteredBuyer,
         invoice_number,
         bill_date,
         due_date,
         discount,
-        items
+        place_of_supply,
+        delivery_address,
+        delivery_state,
+        items,
+        payment,
+        request_id,
+        is_draft: isDraft
     } = billData;
 
     const client = await pool.connect();
@@ -53,94 +184,135 @@ const createSalesBill = async (billData, userId) => {
     try {
         await client.query("BEGIN");
 
-        await fetchActiveParty(client, "customers", "customer_id", customer_id, "Customer", userId);
-
-        const itemMap = await fetchItemMap(client, items, userId);
-        const computed = calculateBillTotals(items, itemMap, discount, "price");
-
-        const resolvedInvoiceNumber = invoice_number
-            ? invoice_number.trim().toUpperCase()
-            : await getNextSequenceNumber(client, "sales_bills", "invoice_number", "SAL", true, userId);
-
-        // Enforce per-business, per-financial-year invoice uniqueness (April 1 - March 31)
-        const dupInvoiceRes = await client.query(
-            `SELECT sales_bill_id
-             FROM sales_bills
-             WHERE user_id = $1
-               AND UPPER(TRIM(invoice_number)) = UPPER(TRIM($2))
-               AND (
-                   CASE
-                       WHEN EXTRACT(MONTH FROM bill_date) >= 4
-                           THEN EXTRACT(YEAR FROM bill_date)::int
-                       ELSE EXTRACT(YEAR FROM bill_date)::int - 1
-                   END
-               ) = (
-                   CASE
-                       WHEN EXTRACT(MONTH FROM $3::date) >= 4
-                           THEN EXTRACT(YEAR FROM $3::date)::int
-                       ELSE EXTRACT(YEAR FROM $3::date)::int - 1
-                   END
-               )
-             LIMIT 1;`,
-            [userId, resolvedInvoiceNumber, bill_date]
-        );
-
-        if (dupInvoiceRes.rows.length > 0) {
-            throw new AppError(409, "Invoice number already exists for this financial year");
+        // A repeated request, such as a double click or a retry, returns the bill it already made
+        if (request_id) {
+            await client.query("SELECT pg_advisory_xact_lock(hashtext($1));", [`${userId}_${request_id}`]);
+            const repeated = await client.query(
+                `SELECT sales_bill_id FROM sales_bills
+                 WHERE user_id = $1 AND request_id = $2 AND (status = 'Draft') = $3;`,
+                [userId, request_id, Boolean(isDraft)]
+            );
+            if (repeated.rows[0]) {
+                await client.query("COMMIT");
+                return repeated.rows[0].sales_bill_id;
+            }
         }
 
-        const billQuery = `
-            INSERT INTO sales_bills (
-                user_id,
-                customer_id,
-                invoice_number,
-                bill_date,
-                due_date,
-                subtotal,
-                discount,
-                total_tax,
-                grand_total,
-                amount_paid,
-                balance_due,
-                status
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $9, 'Unpaid')
-            RETURNING *;
-        `;
+        if (draftId) {
+            const existing = await client.query(
+                `SELECT status FROM sales_bills WHERE sales_bill_id = $1 AND user_id = $2 FOR UPDATE;`,
+                [draftId, userId]
+            );
+            if (!existing.rows[0]) {
+                await client.query("ROLLBACK");
+                return null;
+            }
+            if (existing.rows[0].status !== "Draft") {
+                throw new AppError(
+                    409,
+                    "Issued bills cannot be edited. Issue a credit note, or cancel the bill and make a new one"
+                );
+            }
+        }
 
-        const billResult = await client.query(billQuery, [
-            userId,
-            customer_id,
-            resolvedInvoiceNumber,
+        const profile = await getBusinessProfile(client, userId);
+        const buyer = await resolveBuyer(client, customer_id, enteredBuyer, userId);
+        const itemMap = await fetchItemMap(client, items, userId);
+        const { placeOfSupply, taxType } = resolveSalesTax(profile.state_code, buyer, {
+            chosenPlace: place_of_supply,
+            deliveryState: delivery_state,
+            isServiceOnly: items.every((item) => itemMap.get(item.item_id)?.item_type === "service")
+        });
+        const computed = calculateBillTotals(items, {
+            itemMap,
+            gstRates: await getGstRates(client),
+            discount,
+            taxType
+        });
+
+        let invoiceNumber = null;
+        if (!isDraft) {
+            assertCanIssue(profile, buyer, computed);
+            // Takes the lock even when a number was sent, so numbers are given out one at a time
+            const nextNumber = await getNextSequenceNumber(
+                client, "sales_bills", "invoice_number", "SAL", true, userId
+            );
+            invoiceNumber = invoice_number ?? nextNumber;
+            await assertInvoiceNumberFree(client, invoiceNumber, bill_date, userId);
+        }
+
+        const values = {
+            customer_id: customer_id ?? null,
+            invoice_number: invoiceNumber,
             bill_date,
-            due_date ?? null,
-            computed.subtotal,
-            computed.discount,
-            computed.total_tax,
-            computed.grand_total
-        ]);
+            due_date: due_date ?? null,
+            subtotal: computed.subtotal,
+            discount: computed.discount,
+            total_tax: computed.total_tax,
+            grand_total: computed.grand_total,
+            balance_due: computed.grand_total,
+            status: isDraft ? "Draft" : derivePaymentStatus(computed.grand_total, 0),
+            customer_snapshot: buyer,
+            supplier_snapshot: isDraft ? null : toSupplierSnapshot(profile),
+            place_of_supply: placeOfSupply,
+            tax_type: taxType,
+            delivery_address: delivery_address ?? null,
+            delivery_state: delivery_state ?? null,
+            request_id: request_id ?? null
+        };
+        const columns = Object.keys(values);
+        const params = Object.values(values);
 
-        const createdBill = billResult.rows[0];
-        const insertedItems = await insertBillItems(
-            client,
-            "sales_bill_items",
-            "sales_bill_id",
-            createdBill.sales_bill_id,
-            computed.items
-        );
+        let bill;
+        if (draftId) {
+            const updated = await client.query(
+                `UPDATE sales_bills
+                 SET ${columns.map((column, index) => `${column} = $${index + 3}`).join(", ")},
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE sales_bill_id = $1 AND user_id = $2
+                 RETURNING *;`,
+                [draftId, userId, ...params]
+            );
+            bill = updated.rows[0];
+            await client.query(`DELETE FROM sales_bill_items WHERE sales_bill_id = $1;`, [draftId]);
+        } else {
+            const inserted = await client.query(
+                `INSERT INTO sales_bills (user_id, ${columns.join(", ")})
+                 VALUES ($1, ${columns.map((_, index) => `$${index + 2}`).join(", ")})
+                 RETURNING *;`,
+                [userId, ...params]
+            );
+            bill = inserted.rows[0];
+        }
+
+        await insertBillItems(client, "sales_bill_items", "sales_bill_id", bill.sales_bill_id, computed.items);
+
+        if (payment && !isDraft && computed.grand_total > 0) {
+            if (!payment.pay_in_full && round2(payment.amount) >= computed.grand_total) {
+                throw new AppError(400, "This amount covers the whole bill. Choose Paid in full instead", [
+                    { field: "payment.amount", message: "Choose Paid in full instead" }
+                ]);
+            }
+            await insertSalesPayment(client, bill, {
+                ...payment,
+                amount: payment.pay_in_full ? computed.grand_total : payment.amount
+            });
+        }
 
         await client.query("COMMIT");
-
-        return {
-            ...createdBill,
-            items: insertedItems
-        };
+        return bill.sales_bill_id;
     } catch (error) {
         await client.query("ROLLBACK");
         throw error;
     } finally {
         client.release();
     }
+};
+
+// 2. Create Sales Bill
+const createSalesBill = async (billData, userId) => {
+    const billId = await saveSalesBill(null, billData, userId);
+    return getSalesBillById(billId, userId);
 };
 
 // 3. Get All Sales Bills
@@ -164,10 +336,12 @@ const getAllSalesBills = async (filters, userId) => {
     if (search) {
         params.push(`%${search}%`);
         const idx = params.length;
-        conditions.push(`(sb.invoice_number ILIKE $${idx} OR c.customer_name ILIKE $${idx})`);
+        conditions.push(`(sb.invoice_number ILIKE $${idx} OR ${CUSTOMER_DETAILS}->>'customer_name' ILIKE $${idx})`);
     }
 
-    if (status) {
+    if (status === "Outstanding") {
+        conditions.push("sb.status IN ('Unpaid', 'Partially Paid')");
+    } else if (status) {
         params.push(status);
         conditions.push(`sb.status = $${params.length}`);
     }
@@ -188,7 +362,7 @@ const getAllSalesBills = async (filters, userId) => {
     }
 
     const whereClause = `WHERE ${conditions.join(" AND ")}`;
-    const orderColumn = SORT_COLUMNS[sortBy] || "sb.created_at";
+    const orderColumn = SORT_COLUMNS[sortBy] || "sb.bill_date";
     const orderDir = sortOrder === "ASC" ? "ASC" : "DESC";
 
     const countQuery = `
@@ -204,13 +378,13 @@ const getAllSalesBills = async (filters, userId) => {
     const dataQuery = `
         SELECT
             sb.*,
-            c.customer_name,
-            c.mobile AS customer_mobile,
-            c.state AS customer_state
+            ${CUSTOMER_DETAILS}->>'customer_name' AS customer_name,
+            ${CUSTOMER_DETAILS}->>'mobile' AS customer_mobile,
+            ${CUSTOMER_DETAILS}->>'state' AS customer_state
         FROM sales_bills sb
         LEFT JOIN customers c ON sb.customer_id = c.customer_id AND c.user_id = $1
         ${whereClause}
-        ORDER BY ${orderColumn} ${orderDir}, sb.sales_bill_id DESC
+        ORDER BY ${orderColumn} ${orderDir} NULLS LAST, sb.created_at DESC, sb.sales_bill_id DESC
         LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length};
     `;
 
@@ -222,17 +396,24 @@ const getAllSalesBills = async (filters, userId) => {
     };
 };
 
+// Money to give back when credit notes took the bill below what was already paid
+const getRefundDue = (bill) =>
+    round2(Math.max(
+        Number(bill.amount_paid) + Number(bill.credited_amount) - Number(bill.grand_total),
+        0
+    )).toFixed(2);
+
 // 4. Get Sales Bill Details
 const getSalesBillById = async (salesBillId, userId) => {
     const billQuery = `
         SELECT
             sb.*,
-            c.customer_name,
-            c.mobile AS customer_mobile,
-            c.email AS customer_email,
-            c.address AS customer_address,
-            c.gst_number AS customer_gst_number,
-            c.state AS customer_state
+            ${CUSTOMER_DETAILS}->>'customer_name' AS customer_name,
+            ${CUSTOMER_DETAILS}->>'mobile' AS customer_mobile,
+            ${CUSTOMER_DETAILS}->>'email' AS customer_email,
+            ${CUSTOMER_DETAILS}->>'address' AS customer_address,
+            ${CUSTOMER_DETAILS}->>'gst_number' AS customer_gst_number,
+            ${CUSTOMER_DETAILS}->>'state' AS customer_state
         FROM sales_bills sb
         LEFT JOIN customers c ON sb.customer_id = c.customer_id AND c.user_id = $2
         WHERE sb.sales_bill_id = $1 AND sb.user_id = $2;
@@ -246,7 +427,7 @@ const getSalesBillById = async (salesBillId, userId) => {
     }
 
     const itemsResult = await pool.query(
-        `SELECT * FROM sales_bill_items WHERE sales_bill_id = $1 ORDER BY sales_bill_item_id ASC;`,
+        `SELECT * FROM sales_bill_items WHERE sales_bill_id = $1 ORDER BY line_no, sales_bill_item_id;`,
         [salesBillId]
     );
 
@@ -257,158 +438,21 @@ const getSalesBillById = async (salesBillId, userId) => {
 
     return {
         ...bill,
-        items: itemsResult.rows,
+        place_of_supply_state: getStateName(bill.place_of_supply),
+        delivery_state_name: getStateName(bill.delivery_state),
+        document_title: getDocumentTitle(itemsResult.rows),
+        refund_due: getRefundDue(bill),
+        credit_notes: await getCreditNotesByBillId(salesBillId),
+        ...sumTaxSplit(itemsResult.rows, bill.tax_type),
+        items: withLineBreakdown(itemsResult.rows, bill),
         payments: paymentsResult.rows
     };
 };
 
-// 5. Update Sales Bill
+// 5. Update Or Issue A Draft Sales Bill
 const updateSalesBill = async (salesBillId, billData, userId) => {
-    const {
-        customer_id,
-        bill_date,
-        due_date,
-        discount,
-        items
-    } = billData;
-
-    const client = await pool.connect();
-
-    try {
-        await client.query("BEGIN");
-
-        const existingResult = await client.query(
-            `SELECT * FROM sales_bills WHERE sales_bill_id = $1 AND user_id = $2 FOR UPDATE;`,
-            [salesBillId, userId]
-        );
-        const existingBill = existingResult.rows[0];
-
-        if (!existingBill) {
-            await client.query("ROLLBACK");
-            return null;
-        }
-
-        if (existingBill.status === "Cancelled") {
-            throw new AppError(409, "Cancelled bills cannot be edited");
-        }
-
-        if (Number(existingBill.amount_paid) > 0 || existingBill.status !== "Unpaid") {
-            throw new AppError(
-                409,
-                "Bills with recorded payments cannot be edited"
-            );
-        }
-
-        const effectiveCustomerId = customer_id ?? existingBill.customer_id;
-        if (customer_id !== undefined) {
-            await fetchActiveParty(client, "customers", "customer_id", effectiveCustomerId, "Customer", userId);
-        }
-
-        const effectiveBillDate = bill_date ?? toDateString(existingBill.bill_date);
-        const existingDueDate = toDateString(existingBill.due_date);
-        const effectiveDueDate = due_date !== undefined ? due_date : existingDueDate;
-
-        if (effectiveDueDate && effectiveDueDate < effectiveBillDate) {
-            throw new AppError(400, "Due date cannot be earlier than bill date");
-        }
-
-        const effectiveDiscount = discount !== undefined
-            ? round2(discount)
-            : round2(existingBill.discount);
-
-        let subtotal;
-        let totalTax;
-        let grandTotal;
-        let finalItems;
-
-        if (items !== undefined) {
-            const itemMap = await fetchItemMap(client, items, userId);
-            const computed = calculateBillTotals(items, itemMap, effectiveDiscount, "price");
-
-            await client.query(
-                `DELETE FROM sales_bill_items WHERE sales_bill_id = $1;`,
-                [salesBillId]
-            );
-
-            finalItems = await insertBillItems(
-                client,
-                "sales_bill_items",
-                "sales_bill_id",
-                salesBillId,
-                computed.items
-            );
-
-            subtotal = computed.subtotal;
-            totalTax = computed.total_tax;
-            grandTotal = computed.grand_total;
-        } else {
-            subtotal = round2(existingBill.subtotal);
-            totalTax = round2(existingBill.total_tax);
-            const preDiscountTotal = round2(subtotal + totalTax);
-
-            if (effectiveDiscount > preDiscountTotal) {
-                throw new AppError(
-                    400,
-                    `Bill discount (${effectiveDiscount}) cannot exceed total amount (${preDiscountTotal})`
-                );
-            }
-
-            grandTotal = round2(subtotal - effectiveDiscount + totalTax);
-
-            const existingItemsRes = await client.query(
-                `SELECT * FROM sales_bill_items WHERE sales_bill_id = $1 ORDER BY sales_bill_item_id ASC;`,
-                [salesBillId]
-            );
-            finalItems = existingItemsRes.rows;
-        }
-
-        const amountPaid = round2(existingBill.amount_paid);
-        const balanceDue = round2(grandTotal - amountPaid);
-        const status = derivePaymentStatus(grandTotal, amountPaid);
-
-        const updateQuery = `
-            UPDATE sales_bills
-            SET
-                customer_id = $1,
-                bill_date = $2,
-                due_date = $3,
-                subtotal = $4,
-                discount = $5,
-                total_tax = $6,
-                grand_total = $7,
-                balance_due = $8,
-                status = $9,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE sales_bill_id = $10 AND user_id = $11
-            RETURNING *;
-        `;
-
-        const updatedRes = await client.query(updateQuery, [
-            effectiveCustomerId,
-            effectiveBillDate,
-            effectiveDueDate,
-            subtotal,
-            effectiveDiscount,
-            totalTax,
-            grandTotal,
-            balanceDue,
-            status,
-            salesBillId,
-            userId
-        ]);
-
-        await client.query("COMMIT");
-
-        return {
-            ...updatedRes.rows[0],
-            items: finalItems
-        };
-    } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-    } finally {
-        client.release();
-    }
+    const billId = await saveSalesBill(salesBillId, billData, userId);
+    return billId && getSalesBillById(billId, userId);
 };
 
 // 6. Cancel Sales Bill
@@ -433,10 +477,18 @@ const cancelSalesBill = async (salesBillId, cancellationReason, userId) => {
             throw new AppError(409, "Sales bill is already cancelled");
         }
 
-        if (Number(bill.amount_paid) > 0 || bill.status === "Partially Paid" || bill.status === "Paid") {
+        if (bill.status === "Draft") {
+            throw new AppError(409, "This bill is a draft. Delete it instead of cancelling it");
+        }
+
+        if (Number(bill.credited_amount) > 0) {
+            throw new AppError(409, "This bill has a credit note, so it cannot be cancelled. Issue another credit note for the rest");
+        }
+
+        if (Number(bill.amount_paid) > 0) {
             throw new AppError(
                 409,
-                "Partially paid or paid bills cannot be cancelled without an approved refund or adjustment process"
+                `This bill has recorded payments of ₹${Number(bill.amount_paid).toFixed(2)}. Reverse any payment recorded by mistake, then cancel the bill. If the money was really received, issue a credit note instead.`
             );
         }
 
@@ -444,6 +496,7 @@ const cancelSalesBill = async (salesBillId, cancellationReason, userId) => {
             UPDATE sales_bills
             SET
                 status = 'Cancelled',
+                balance_due = 0,
                 cancellation_reason = $1,
                 cancelled_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
@@ -463,14 +516,79 @@ const cancelSalesBill = async (salesBillId, cancellationReason, userId) => {
     }
 };
 
-// 7. Get Print-Friendly Sales Bill Data
+// 7. Delete A Draft. Issued bills are never deleted.
+const deleteDraftSalesBill = async (salesBillId, userId) => {
+    const result = await pool.query(
+        `DELETE FROM sales_bills WHERE sales_bill_id = $1 AND user_id = $2 AND status = 'Draft' RETURNING sales_bill_id;`,
+        [salesBillId, userId]
+    );
+    if (result.rows[0]) return result.rows[0];
+
+    const existing = await pool.query(
+        `SELECT 1 FROM sales_bills WHERE sales_bill_id = $1 AND user_id = $2;`,
+        [salesBillId, userId]
+    );
+    if (existing.rows[0]) {
+        throw new AppError(409, "Only drafts can be deleted. Cancel the bill or issue a credit note instead");
+    }
+    return null;
+};
+
+// 8. Get Print-Friendly Sales Bill Data
 const getSalesBillPrintData = async (salesBillId, userId) => {
     const bill = await getSalesBillById(salesBillId, userId);
     if (!bill) {
         return null;
     }
 
+    if (bill.status === "Draft") {
+        throw new AppError(409, "Issue the bill before printing it");
+    }
+
+    // Bills issued before seller details were saved with them use the current profile. Until it
+    // is complete, the invoice shows the supplier as missing.
+    const profile = await getBusinessProfile(pool, userId);
+    const savedSupplier = bill.supplier_snapshot || toSupplierSnapshot(profile);
+    const supplier = savedSupplier && {
+        ...savedSupplier,
+        logo: profile.logo,
+        signature_image: profile.signature_image
+    };
+
+    // Bills from before the split was saved still work it out from the states
+    const savedPlace = bill.place_of_supply
+        || getGstStateCode(bill.customer_state || getStateFromGstin(bill.customer_gst_number));
+    const placeOfSupply = getStateName(savedPlace) || bill.customer_state || null;
+    const taxType = bill.tax_type || getTaxType(getGstStateCode(supplier?.state), savedPlace);
+
+    // Older lines have no HSN code or item type saved with them, so those come from the item.
+    // Codes starting with 99 are services, also when the item was saved before it had a type.
+    const itemMap = await fetchItemMap(pool, bill.items, userId);
+    const { lines, totals, tax_summary: taxSummary } = buildInvoiceFigures(
+        bill.items.map((item) => {
+            const source = item.item_type ? item : itemMap.get(item.item_id);
+            return {
+                ...item,
+                hsn_code: source?.hsn_code || null,
+                item_type: source?.hsn_code?.startsWith("99") ? "service" : source?.item_type || "goods",
+                is_exempt: Boolean(item.is_exempt)
+            };
+        }),
+        taxType,
+        Boolean(bill.tax_type)
+    );
+
     return {
+        supplier,
+        place_of_supply: { state: placeOfSupply, state_code: savedPlace },
+        tax_type: taxType,
+        document_title: bill.document_title,
+        has_goods: lines.some((line) => line.item_type !== "service"),
+        tax_summary: taxSummary,
+        delivery: bill.delivery_address
+            ? { address: bill.delivery_address, state: bill.delivery_state_name, state_code: bill.delivery_state }
+            : null,
+        credit_notes: bill.credit_notes,
         bill_info: {
             sales_bill_id: bill.sales_bill_id,
             invoice_number: bill.invoice_number,
@@ -487,18 +605,22 @@ const getSalesBillPrintData = async (salesBillId, userId) => {
             email: bill.customer_email,
             address: bill.customer_address,
             gst_number: bill.customer_gst_number,
-            state: bill.customer_state
+            state: bill.customer_state,
+            state_code: getGstStateCode(bill.customer_state)
         },
-        items: bill.items,
+        items: lines,
         summary: {
+            ...totals,
             subtotal: bill.subtotal,
             discount: bill.discount,
             total_tax: bill.total_tax,
             grand_total: bill.grand_total,
             amount_paid: bill.amount_paid,
+            credited_amount: bill.credited_amount,
+            refund_due: bill.refund_due,
             balance_due: bill.balance_due
         },
-        payments: bill.payments
+        payments: bill.payments.filter((payment) => !payment.reversed_at)
     };
 };
 
@@ -509,5 +631,6 @@ module.exports = {
     getSalesBillById,
     updateSalesBill,
     cancelSalesBill,
+    deleteDraftSalesBill,
     getSalesBillPrintData
 };

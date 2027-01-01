@@ -1,5 +1,6 @@
 
 const pool = require("../config/db");
+const deleteIfUnused = require("../utils/deleteIfUnused");
 
 // 1. Create Unit
 const createUnit = async (unitData, userId) => {
@@ -61,7 +62,7 @@ const getUnitById = async (unitId, userId) => {
 
 // 4. Update Unit
 const updateUnit = async (unitId, unitData, userId) => {
-    const { unit_name } = unitData;
+    const { unit_name, is_active } = unitData;
 
     // Check Duplicate Unit (scoped to user)
     if (unit_name) {
@@ -90,6 +91,7 @@ const updateUnit = async (unitId, unitData, userId) => {
         UPDATE units
         SET
             unit_name = COALESCE($1, unit_name),
+            is_active = COALESCE($4, is_active),
             updated_at = CURRENT_TIMESTAMP
         WHERE unit_id = $2 AND user_id = $3
         RETURNING *;
@@ -98,7 +100,8 @@ const updateUnit = async (unitId, unitData, userId) => {
     const result = await pool.query(query, [
         unit_name ?? null,
         unitId,
-        userId
+        userId,
+        is_active ?? null
     ]);
 
     return result.rows[0] || null;
@@ -117,7 +120,17 @@ const deleteUnit = async (unitId, userId) => {
     return result.rows[0] || null;
 };
 
+// 6. Delete A Unit That Was Never Used
+const deleteUnitPermanently = (unitId, userId) =>
+    deleteIfUnused({
+        table: "units",
+        idColumn: "unit_id",
+        label: "unit",
+        usedBy: { table: "items", column: "item_id", noun: "item" }
+    }, unitId, userId);
+
 module.exports = {
+    deleteUnitPermanently,
     createUnit,
     getAllUnits,
     getUnitById,

@@ -78,7 +78,23 @@ const updateVendorStatus = async (req, res, next) => {
     }
 };
 
+// 6. Delete A Vendor That Was Never Used
+const deleteVendorPermanently = async (req, res, next) => {
+    try {
+        const deleted = await vendorService.deleteVendorPermanently(req.validatedParams.id, req.user.user_id);
+
+        if (!deleted) {
+            return sendResponse(res, 404, "Vendor not found");
+        }
+
+        return sendResponse(res, 200, "Vendor deleted successfully", deleted);
+    } catch (error) {
+        next(error);
+    }
+};
+
 module.exports = {
+    deleteVendorPermanently,
     createVendor,
     getAllVendors,
     getVendorById,

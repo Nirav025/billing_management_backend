@@ -87,7 +87,25 @@ const cancelSalesBill = async (req, res, next) => {
     }
 };
 
-// 7. Get Print-Friendly Sales Bill Data
+// 7. Delete A Draft
+const deleteDraftSalesBill = async (req, res, next) => {
+    try {
+        const deleted = await salesBillService.deleteDraftSalesBill(
+            req.validatedParams.id,
+            req.user.user_id
+        );
+
+        if (!deleted) {
+            return sendResponse(res, 404, "Sales bill not found");
+        }
+
+        return sendResponse(res, 200, "Draft deleted successfully", deleted);
+    } catch (error) {
+        next(error);
+    }
+};
+
+// 8. Get Print-Friendly Sales Bill Data
 const getSalesBillPrintData = async (req, res, next) => {
     try {
         const printData = await salesBillService.getSalesBillPrintData(
@@ -112,5 +130,6 @@ module.exports = {
     getSalesBillById,
     updateSalesBill,
     cancelSalesBill,
+    deleteDraftSalesBill,
     getSalesBillPrintData
 };

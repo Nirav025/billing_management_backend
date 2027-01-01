@@ -1,19 +1,15 @@
 
 const { z } = require("zod");
 
-const numberField = (fieldName) =>
-    z.string()
-        .trim()
-        .min(1, `${fieldName} is required`)
-        .or(z.number())
-        .pipe(
-            z.coerce.number({
-                error: `${fieldName} must be a valid number`
-            })
-        );
+const { moneyField, gstRateField, optionalNullableString, getHsnError, refineWith } = require("../utils/validationHelpers");
 
 const uuidField = (fieldName) =>
     z.string().uuid(`${fieldName} must be a valid UUID`);
+
+// Checked against the item type once both are known
+const hsnCodeField = optionalNullableString(8, "HSN/SAC code");
+
+const itemTypeField = z.enum(["goods", "service"], { error: "Choose goods or service" });
 
 const createItemSchema = z.object({
     category_id: uuidField("Category ID"),
@@ -28,22 +24,19 @@ const createItemSchema = z.object({
     description: z.string().trim().nullable().optional(),
     sku: z.string().trim().nullable().optional(),
 
-    price: numberField("Price")
-        .pipe(z.number().nonnegative("Price cannot be negative")),
+    price: moneyField("Price"),
 
-    hsn_code: z.string().trim()
-        .max(20, "HSN code cannot exceed 20 characters")
-        .nullable()
-        .optional(),
+    hsn_code: hsnCodeField,
 
-    gst_rate: numberField("GST rate")
-        .pipe(
-            z.number()
-                .min(0, "GST rate cannot be negative")
-                .max(100, "GST rate cannot exceed 100")
-        )
-        .default(0)
-});
+    gst_rate: gstRateField.default(0),
+
+    item_type: itemTypeField.default("goods"),
+
+    is_exempt: z.boolean().default(false)
+}).superRefine(refineWith((data) => {
+    const message = getHsnError(data.hsn_code, data.item_type);
+    return message ? [{ field: "hsn_code", message }] : [];
+}));
 
 const updateItemSchema = z.object({
     category_id: uuidField("Category ID").optional(),
@@ -58,18 +51,15 @@ const updateItemSchema = z.object({
     description: z.string().trim().nullable().optional(),
     sku: z.string().trim().nullable().optional(),
 
-    price: numberField("Price")
-        .pipe(z.number().nonnegative("Price cannot be negative"))
-        .optional(),
+    price: moneyField("Price").optional(),
 
-    hsn_code: z.string().trim()
-        .max(20, "HSN code cannot exceed 20 characters")
-        .nullable()
-        .optional(),
+    hsn_code: hsnCodeField,
 
-    gst_rate: numberField("GST rate")
-        .pipe(z.number().min(0).max(100))
-        .optional(),
+    gst_rate: gstRateField.optional(),
+
+    item_type: itemTypeField.optional(),
+
+    is_exempt: z.boolean().optional(),
 
     is_active: z.preprocess(
         (value) => {

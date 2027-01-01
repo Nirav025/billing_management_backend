@@ -1,6 +1,20 @@
 
 const pool = require("../config/db");
+const deleteIfUnused = require("../utils/deleteIfUnused");
 const AppError = require("../utils/appError");
+const { getGstRates } = require("../utils/gstRates");
+const { getHsnError } = require("../utils/validationHelpers");
+
+// An item already saved at an older rate can keep it
+const assertRateOffered = async (gstRate, currentRate = null) => {
+    if (gstRate === undefined || gstRate === currentRate) return;
+    const rates = await getGstRates(pool);
+    if (!rates.includes(gstRate)) {
+        throw new AppError(400, `GST rate must be one of ${rates.map((rate) => `${rate}%`).join(", ")}`, [
+            { field: "gst_rate", message: "Choose a GST rate from the list" }
+        ]);
+    }
+};
 
 const assertCategoryOwned = async (categoryId, userId) => {
     if (!categoryId) return;
@@ -34,9 +48,12 @@ const createItem = async (itemData, userId) => {
         sku,
         price,
         hsn_code,
-        gst_rate
+        item_type,
+        is_exempt
     } = itemData;
+    const gstRate = is_exempt ? 0 : itemData.gst_rate;
 
+    await assertRateOffered(gstRate);
     await assertCategoryOwned(category_id, userId);
     await assertUnitOwned(unit_id, userId);
 
@@ -71,9 +88,11 @@ const createItem = async (itemData, userId) => {
             sku,
             price,
             hsn_code,
-            gst_rate
+            gst_rate,
+            item_type,
+            is_exempt
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         RETURNING *;
     `;
 
@@ -86,7 +105,9 @@ const createItem = async (itemData, userId) => {
         sku ?? null,
         price,
         hsn_code ?? null,
-        gst_rate ?? 0
+        gstRate,
+        item_type,
+        is_exempt
     ]);
 
     return result.rows[0];
@@ -139,9 +160,25 @@ const updateItem = async (itemId, itemData, userId) => {
         sku,
         price,
         hsn_code,
-        gst_rate,
+        item_type,
+        is_exempt,
         is_active
     } = itemData;
+
+    const existing = await getItemById(itemId, userId);
+    if (!existing) return null;
+
+    const gstRate = (is_exempt ?? existing.is_exempt) ? 0 : itemData.gst_rate;
+    if (gstRate !== 0) {
+        await assertRateOffered(gstRate, Number(existing.gst_rate));
+    }
+
+    const hsnError = hsn_code !== undefined || item_type !== undefined
+        ? getHsnError(hsn_code !== undefined ? hsn_code : existing.hsn_code, item_type ?? existing.item_type)
+        : null;
+    if (hsnError) {
+        throw new AppError(400, "Validation failed", [{ field: "hsn_code", message: hsnError }]);
+    }
 
     if (category_id !== undefined) {
         await assertCategoryOwned(category_id, userId);
@@ -151,21 +188,10 @@ const updateItem = async (itemId, itemData, userId) => {
     }
 
     if (category_id !== undefined || item_name !== undefined) {
-        const existingRes = await pool.query(
-            `SELECT category_id, item_name
-             FROM items
-             WHERE item_id = $1 AND user_id = $2;`,
-            [itemId, userId]
-        );
-
-        if (existingRes.rows.length === 0) {
-            return null;
-        }
-
         const effectiveCategoryId =
-            category_id !== undefined ? category_id : existingRes.rows[0].category_id;
+            category_id !== undefined ? category_id : existing.category_id;
         const effectiveItemName =
-            item_name !== undefined ? item_name : existingRes.rows[0].item_name;
+            item_name !== undefined ? item_name : existing.item_name;
 
         // Check Duplicate Item (scoped to user and effective category + name)
         const duplicateQuery = `
@@ -203,8 +229,10 @@ const updateItem = async (itemId, itemData, userId) => {
             hsn_code = CASE WHEN $9::boolean THEN $10 ELSE hsn_code END,
             gst_rate = COALESCE($11, gst_rate),
             is_active = COALESCE($12, is_active),
+            item_type = COALESCE($13, item_type),
+            is_exempt = COALESCE($14, is_exempt),
             updated_at = CURRENT_TIMESTAMP
-        WHERE item_id = $13 AND user_id = $14
+        WHERE item_id = $15 AND user_id = $16
         RETURNING *;
     `;
 
@@ -219,8 +247,10 @@ const updateItem = async (itemId, itemData, userId) => {
         price ?? null,
         hsn_code !== undefined,
         hsn_code ?? null,
-        gst_rate ?? null,
+        gstRate ?? null,
         is_active ?? null,
+        item_type ?? null,
+        is_exempt ?? null,
         itemId,
         userId
     ]);
@@ -244,7 +274,21 @@ const deleteItem = async (itemId, userId) => {
     return result.rows[0] || null;
 };
 
+// 6. Delete A Item That Was Never Used
+const deleteItemPermanently = (itemId, userId) =>
+    deleteIfUnused({
+        table: "items",
+        idColumn: "item_id",
+        label: "item",
+        usedBy: {
+        table: "(SELECT item_id, sales_bill_id AS bill_id FROM sales_bill_items UNION ALL SELECT item_id, purchase_bill_id FROM purchase_bill_items) AS lines",
+        column: "bill_id",
+        noun: "bill"
+    }
+    }, itemId, userId);
+
 module.exports = {
+    deleteItemPermanently,
     createItem,
     getAllItems,
     getItemById,

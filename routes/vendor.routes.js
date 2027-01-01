@@ -49,4 +49,11 @@ router.patch(
     vendorController.updateVendorStatus
 );
 
+// Delete A Vendor That Was Never Used
+router.delete(
+    "/:id/permanent",
+    validate.params(vendorIdParamSchema),
+    vendorController.deleteVendorPermanently
+);
+
 module.exports = router;

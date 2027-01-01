@@ -2,21 +2,17 @@ const { z } = require("zod");
 const {
     uuidSchema,
     idParamSchema,
-    numberField,
+    moneyField,
+    quantityField,
+    gstRateField,
     optionalNullableString,
     dateStringSchema,
+    pastOrTodaySchema,
+    placeOfSupplySchema,
     listQuerySchema
 } = require("../utils/validationHelpers");
 
 const PURCHASE_REFERENCE_REGEX = /^PUR-\d{6}$/;
-
-const getTodayDateString = () => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-};
 
 const purchaseReferenceSchema = z
     .string({
@@ -35,36 +31,42 @@ const purchaseReferenceSchema = z
 
 const billItemSchema = z.object({
     item_id: uuidSchema("Item ID"),
-    quantity: numberField("Quantity")
-        .pipe(z.number().finite("Quantity must be a valid number").positive("Quantity must be greater than 0")),
-    unit_price: numberField("Unit price")
-        .pipe(z.number().finite("Unit price must be a valid number").nonnegative("Unit price cannot be negative"))
-        .optional(),
-    discount: numberField("Item discount")
-        .pipe(z.number().finite("Item discount must be a valid number").nonnegative("Item discount cannot be negative"))
-        .default(0),
-    gst_rate: numberField("GST rate")
-        .pipe(
-            z.number()
-                .finite("GST rate must be a valid number")
-                .min(0, "GST rate cannot be negative")
-                .max(100, "GST rate cannot exceed 100")
-        )
-        .optional()
+    quantity: quantityField("Quantity"),
+    unit_price: moneyField("Unit price").optional(),
+    discount: moneyField("Item discount").default(0),
+    gst_rate: gstRateField.optional()
 });
+
+// Payment recorded together with the new bill
+const billPaymentSchema = z.object({
+    pay_in_full: z.boolean().default(false),
+    amount: moneyField("Amount").pipe(z.number().positive("Payment amount must be greater than zero")).optional(),
+    payment_date: pastOrTodaySchema("Payment date"),
+    payment_method: z.string().trim().min(1, "Payment method is required").max(50, "Payment method must not exceed 50 characters"),
+    reference_number: optionalNullableString(100, "Reference number"),
+    is_advance: z.boolean().optional()
+}).refine((data) => data.pay_in_full || data.amount !== undefined, {
+    message: "Enter the amount paid",
+    path: ["amount"]
+});
+
+// Small difference between the vendor's rounded tax and the calculated tax
+const taxCorrectionField = moneyField("Tax correction", -1)
+    .pipe(z.number().max(1, "Tax correction cannot be more than 1"));
 
 const createPurchaseBillSchema = z.object({
     vendor_id: uuidSchema("Vendor ID"),
+    place_of_supply: placeOfSupplySchema,
     purchase_reference_number: purchaseReferenceSchema,
     vendor_invoice_number: optionalNullableString(100, "Vendor invoice number"),
-    bill_date: dateStringSchema("Bill date").refine(
-        (val) => val <= getTodayDateString(),
-        "Bill date cannot be in the future"
-    ),
+    bill_date: pastOrTodaySchema("Bill date"),
     due_date: dateStringSchema("Due date").nullable().optional(),
-    discount: numberField("Bill discount")
-        .pipe(z.number().finite("Bill discount must be a valid number").nonnegative("Bill discount cannot be negative"))
-        .default(0),
+    discount: moneyField("Bill discount").default(0),
+    discount_before_gst: z.boolean().default(false),
+    tax_correction: taxCorrectionField.default(0),
+    payment: billPaymentSchema.nullable().optional(),
+    // Confirms a vendor invoice number that is already on another bill
+    allow_duplicate_invoice: z.boolean().optional(),
     items: z
         .array(billItemSchema)
         .min(1, "At least one bill item is required")
@@ -78,17 +80,14 @@ const createPurchaseBillSchema = z.object({
 
 const updatePurchaseBillSchema = z.object({
     vendor_id: uuidSchema("Vendor ID").optional(),
+    place_of_supply: placeOfSupplySchema,
     vendor_invoice_number: optionalNullableString(100, "Vendor invoice number"),
-    bill_date: dateStringSchema("Bill date")
-        .refine(
-            (val) => val <= getTodayDateString(),
-            "Bill date cannot be in the future"
-        )
-        .optional(),
+    bill_date: pastOrTodaySchema("Bill date").optional(),
     due_date: dateStringSchema("Due date").nullable().optional(),
-    discount: numberField("Bill discount")
-        .pipe(z.number().finite("Bill discount must be a valid number").nonnegative("Bill discount cannot be negative"))
-        .optional(),
+    discount: moneyField("Bill discount").optional(),
+    discount_before_gst: z.boolean().optional(),
+    tax_correction: taxCorrectionField.optional(),
+    allow_duplicate_invoice: z.boolean().optional(),
     items: z
         .array(billItemSchema)
         .min(1, "At least one bill item is required")
@@ -126,9 +125,9 @@ const listPurchaseBillQuerySchema = listQuerySchema(
         "created_at",
         "vendor_name"
     ],
-    "created_at"
+    "bill_date"
 ).extend({
-    status: z.enum(["Unpaid", "Partially Paid", "Paid", "Cancelled"]).optional(),
+    status: z.enum(["Unpaid", "Partially Paid", "Paid", "Cancelled", "Outstanding"]).optional(),
     vendor_id: uuidSchema("Vendor ID").optional(),
     startDate: dateStringSchema("Start date").optional(),
     endDate: dateStringSchema("End date").optional()

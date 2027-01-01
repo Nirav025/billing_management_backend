@@ -4,6 +4,7 @@ const router = express.Router();
 
 const unitController = require("../controllers/unit.controller");
 const validate = require("../middlewares/validate.middleware");
+const { idParamSchema } = require("../utils/validationHelpers");
 
 const {
     createUnitSchema,
@@ -24,5 +25,12 @@ router.put("/:id", validate(updateUnitSchema), unitController.updateUnit);
 
 // Delete Unit
 router.delete("/:id", unitController.deleteUnit);
+
+// Delete A Unit That Was Never Used
+router.delete(
+    "/:id/permanent",
+    validate.params(idParamSchema("id", "Unit ID")),
+    unitController.deleteUnitPermanently
+);
 
 module.exports = router;

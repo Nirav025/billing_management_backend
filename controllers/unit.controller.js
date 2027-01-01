@@ -73,7 +73,23 @@ const deleteUnit = async (req, res, next) => {
     }
 };
 
+// 6. Delete A Unit That Was Never Used
+const deleteUnitPermanently = async (req, res, next) => {
+    try {
+        const deleted = await unitService.deleteUnitPermanently(req.validatedParams.id, req.user.user_id);
+
+        if (!deleted) {
+            return sendResponse(res, 404, "Unit not found");
+        }
+
+        return sendResponse(res, 200, "Unit deleted successfully", deleted);
+    } catch (error) {
+        next(error);
+    }
+};
+
 module.exports = {
+    deleteUnitPermanently,
     createUnit,
     getAllUnits,
     getUnitById,

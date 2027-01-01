@@ -12,6 +12,7 @@ const UNIQUE_CONSTRAINT_MESSAGES = {
     idx_sales_bills_user_fy_invoice_unique: "Invoice number already exists for this financial year",
     purchase_bills_purchase_reference_number_key: "Purchase reference number already exists",
     purchase_bills_user_purchase_ref_key: "Purchase reference number already exists",
+    idx_credit_notes_user_number_unique: "Credit note number already exists",
     idx_purchase_bills_user_ref_unique: "Purchase reference number already exists",
     users_email_key: "An account with this email already exists",
     idx_users_email_lower: "An account with this email already exists"
@@ -22,7 +23,7 @@ const errorMiddleware = (err, req, res, next) => {
         const payload = {
             success: false,
             message: err.message,
-            data: null
+            data: err.data ?? null
         };
 
         if (err.errors) {
@@ -67,6 +68,15 @@ const errorMiddleware = (err, req, res, next) => {
         return res.status(400).json({
             success: false,
             message: "Invalid input format",
+            data: null
+        });
+    }
+
+    // Number too large for its column
+    if (err.code === "22003") {
+        return res.status(400).json({
+            success: false,
+            message: "A number is too large to save",
             data: null
         });
     }

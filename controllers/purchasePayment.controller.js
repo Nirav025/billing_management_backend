@@ -54,8 +54,26 @@ const getPurchasePaymentById = async (req, res, next) => {
     }
 };
 
+// 4. Reverse a Purchase Payment
+const reversePurchasePayment = async (req, res, next) => {
+    try {
+        const { billId, paymentId } = req.validatedParams;
+        const payment = await purchasePaymentService.reversePurchasePayment(
+            billId,
+            paymentId,
+            req.body.reversal_reason,
+            req.user.user_id
+        );
+
+        return sendResponse(res, 200, "Payment reversed successfully", payment);
+    } catch (error) {
+        next(error);
+    }
+};
+
 module.exports = {
     addPurchasePayment,
     getPurchasePaymentsByBillId,
-    getPurchasePaymentById
+    getPurchasePaymentById,
+    reversePurchasePayment
 };
